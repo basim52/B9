@@ -99,6 +99,7 @@ export function buildStadium(
   isSoftwareGl: boolean,
   theme: StadiumTheme = 'european',
   initialWeather: WeatherType = 'clear',
+  compactGpu = false,
 ): StadiumRig {
   const pal = THEME_PALETTES[theme];
   const group = new THREE.Group();
@@ -133,7 +134,7 @@ export function buildStadium(
   group.add(apronMesh);
 
   // Main FIFA striped pitch
-  const pitchTex = createPitchTexture(maxAnisotropy);
+  const pitchTex = createPitchTexture(maxAnisotropy, compactGpu);
   const planeW = PITCH_LENGTH * (2048 / 1828);
   const planeH = PITCH_WIDTH * (1360 / 1170);
   const pitchMat = new THREE.MeshStandardMaterial({
@@ -252,12 +253,14 @@ export function buildStadium(
     [HALF_L, HALF_W],
     [-HALF_L, HALF_W],
   ];
+  const flagPoleGeo = new THREE.CylinderGeometry(0.035, 0.035, 1.75, 6);
+  const flagClothGeo = new THREE.PlaneGeometry(0.58, 0.36);
   corners.forEach(([cx, cz]) => {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.75, 6), flagPoleMat);
+    const pole = new THREE.Mesh(flagPoleGeo, flagPoleMat);
     pole.position.set(cx, 0.875, cz);
     group.add(pole);
 
-    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.36), flagClothMat);
+    const cloth = new THREE.Mesh(flagClothGeo, flagClothMat);
     cloth.position.set(cx + 0.29, 1.54, cz);
     group.add(cloth);
     cornerFlags.push(cloth);
@@ -331,22 +334,24 @@ export function buildStadium(
     const tierDepth = 2.1;
     const tierHeight = 1.25;
 
+    const stepGeo =
+      orientation === 'north' || orientation === 'south'
+        ? new THREE.BoxGeometry(span, tierHeight, tierDepth)
+        : new THREE.BoxGeometry(tierDepth, tierHeight, span);
+
     for (let t = 0; t < tiers; t++) {
       const h = (t + 1) * tierHeight + 0.8;
       const offset = distFromCenter + t * tierDepth;
 
-      let geo: THREE.BoxGeometry;
       let px = 0;
       let pz = 0;
       if (orientation === 'north' || orientation === 'south') {
-        geo = new THREE.BoxGeometry(span, tierHeight, tierDepth);
         pz = orientation === 'north' ? -offset : offset;
       } else {
-        geo = new THREE.BoxGeometry(tierDepth, tierHeight, span);
         px = orientation === 'west' ? -offset : offset;
       }
 
-      const stepMesh = new THREE.Mesh(geo, concreteMat);
+      const stepMesh = new THREE.Mesh(stepGeo, concreteMat);
       stepMesh.position.set(px, h - tierHeight / 2, pz);
       stepMesh.receiveShadow = true;
       group.add(stepMesh);
@@ -436,13 +441,15 @@ export function buildStadium(
       [-HALF_L - 18, -HALF_W - 30],
       [HALF_L + 18, -HALF_W - 30],
     ];
+    const trunkGeo = new THREE.CylinderGeometry(0.32, 0.55, 14, 7);
+    const frondGeo = new THREE.ConeGeometry(1.1, 5.2, 5);
     palmSpots.forEach(([px, pz]) => {
       const palm = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.55, 14, 7), trunkMat);
+      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
       trunk.position.y = 7;
       palm.add(trunk);
       for (let f = 0; f < 6; f++) {
-        const frond = new THREE.Mesh(new THREE.ConeGeometry(1.1, 5.2, 5), frondMat);
+        const frond = new THREE.Mesh(frondGeo, frondMat);
         frond.position.set(Math.cos((f * Math.PI) / 3) * 2.1, 13.6, Math.sin((f * Math.PI) / 3) * 2.1);
         frond.rotation.z = -Math.cos((f * Math.PI) / 3) * 1.1;
         frond.rotation.x = Math.sin((f * Math.PI) / 3) * 1.1;
@@ -509,9 +516,11 @@ export function buildStadium(
     [HALF_L + 16, HALF_W + 14],
   ];
 
+  const pylonPoleGeo = new THREE.CylinderGeometry(0.45, 0.85, 36, 10);
+  const pylonBankGeo = new THREE.BoxGeometry(6.8, 3.2, 1.1);
   pylonPositions.forEach(([px, pz]) => {
     const tower = new THREE.Group();
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.85, 36, 10), pylonMat);
+    const pole = new THREE.Mesh(pylonPoleGeo, pylonMat);
     pole.position.set(px, 18, pz);
     tower.add(pole);
 
@@ -523,7 +532,7 @@ export function buildStadium(
     });
     floodlightMaterials.push(headMat);
 
-    const bank = new THREE.Mesh(new THREE.BoxGeometry(6.8, 3.2, 1.1), headMat);
+    const bank = new THREE.Mesh(pylonBankGeo, headMat);
     bank.position.set(px, 36.2, pz);
     bank.lookAt(0, 0, 0);
     tower.add(bank);
@@ -565,9 +574,10 @@ export function buildStadium(
 
   const keyLight = new THREE.DirectionalLight('#fff7ed', 2.25);
   keyLight.position.set(36, 58, 32);
+  const shadowSize = compactGpu ? 1024 : 2048;
   keyLight.castShadow = !isSoftwareGl;
-  keyLight.shadow.mapSize.width = 2048;
-  keyLight.shadow.mapSize.height = 2048;
+  keyLight.shadow.mapSize.width = shadowSize;
+  keyLight.shadow.mapSize.height = shadowSize;
   keyLight.shadow.camera.near = 10;
   keyLight.shadow.camera.far = 160;
   keyLight.shadow.camera.left = -58;
@@ -712,14 +722,42 @@ export function buildStadium(
 
   const dispose = () => {
     scene.remove(group);
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    const disposedTex = new Set<THREE.Texture>();
+
     group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
         const m = obj as THREE.Mesh;
-        m.geometry?.dispose();
-        if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
-        else m.material?.dispose();
+        if (m.geometry && !disposedGeos.has(m.geometry)) {
+          disposedGeos.add(m.geometry);
+          m.geometry.dispose();
+        }
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) {
+          if (!mat || disposedMats.has(mat)) continue;
+          disposedMats.add(mat);
+          const std = mat as THREE.MeshStandardMaterial;
+          if (std.map && !disposedTex.has(std.map)) {
+            disposedTex.add(std.map);
+            std.map.dispose();
+          }
+          if (std.emissiveMap && !disposedTex.has(std.emissiveMap)) {
+            disposedTex.add(std.emissiveMap);
+            std.emissiveMap.dispose();
+          }
+          mat.dispose();
+        }
       }
     });
+
+    if (!disposedTex.has(pitchTex)) pitchTex.dispose();
+    if (!disposedTex.has(netTex)) netTex.dispose();
+    if (!disposedTex.has(adBoardTexture)) adBoardTexture.dispose();
+    if (keyLight.shadow.map) {
+      keyLight.shadow.map.dispose();
+      keyLight.shadow.map = null;
+    }
   };
 
   return {

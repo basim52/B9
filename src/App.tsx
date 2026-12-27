@@ -227,12 +227,14 @@ function ChampionsPitchApp() {
           .then((rows) => setLeaderboard(rows))
           .catch(() => {});
       },
+      {
+        language: profileRef.current.language || 'ar',
+        commentatorEnabled: profileRef.current.commentatorEnabled ?? true,
+        weather: profileRef.current.preferredWeather || 'clear',
+        stadiumTheme: profileRef.current.preferredStadium || 'european',
+      },
     );
 
-    engine.setLanguage(profileRef.current.language || 'ar');
-    engine.commentator.setEnabled(profileRef.current.commentatorEnabled ?? true);
-    engine.setWeather(profileRef.current.preferredWeather || 'clear');
-    engine.setStadiumTheme(profileRef.current.preferredStadium || 'european');
     engineRef.current = engine;
 
     return () => {
@@ -370,12 +372,36 @@ function ChampionsPitchApp() {
   }, []);
 
   return (
-    <main className="relative h-full w-full overflow-hidden bg-[#070b14]">
+    <main className="relative h-full w-full overflow-hidden bg-[#09101f]">
       <div
         ref={canvasMountRef}
-        className="h-full w-full"
+        className="h-full w-full bg-[#09101f]"
         aria-label={lang === 'ar' ? 'ملعب كرة القدم ثلاثي الأبعاد' : '3D Football Stadium'}
       />
+
+      {hud.webglLost && (
+        <div className="pointer-events-auto fixed inset-0 z-10 flex items-center justify-center bg-[#09101f]/95 p-4 text-center">
+          <div className="max-w-sm rounded-xl border border-white/15 bg-[#0e1729] px-6 py-5 text-slate-100 shadow-2xl">
+            <div className="text-base font-extrabold text-white">
+              {lang === 'ar'
+                ? 'جاري استعادة العرض ثلاثي الأبعاد...'
+                : 'Restoring 3D Stadium View...'}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-300">
+              {lang === 'ar'
+                ? 'تم تفعيل وضع توفير الذاكرة تلقائياً لضمان سلاسة اللعب على جهازك.'
+                : 'Low-memory graphics mode has been enabled automatically for smooth play.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => engineRef.current?.recoverWebGLContext()}
+              className="mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"
+            >
+              {lang === 'ar' ? 'إعادة تشغيل العرض الآن' : 'Restore 3D View Now'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {hud.phase !== 'menu' && (
         <ScoreboardHUD

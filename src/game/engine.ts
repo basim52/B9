@@ -7,6 +7,7 @@ import {
   animateCharacterRig,
   ArticulatedCharacterRig,
   buildCharacterRig,
+  disposeCharacterRig,
 } from './playerMesh';
 import {
   buildStadium,
@@ -152,6 +153,18 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+function detectMobileGpu(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua)) return true;
+  // Touch tablets in desktop-UA mode (e.g. Android tablets or iPadOS Chrome/Safari)
+  return (
+    navigator.maxTouchPoints > 1 &&
+    typeof window !== 'undefined' &&
+    Math.min(window.screen.width, window.screen.height) < 1280
+  );
+}
+
 export class FootballEngine {
   private container: HTMLElement;
   private onHudUpdate: (snapshot: GameHudSnapshot) => void;
@@ -172,10 +185,16 @@ export class FootballEngine {
   private language: Language = 'ar';
   private commentaryText: string | null = null;
   private isSoftwareGl: boolean;
-  private renderer: THREE.WebGLRenderer;
+  private isMobileGpu: boolean;
+  private safeModeGpu = false;
+  private contextLost = false;
+  private contextRecoveryTimer: number | null = null;
+  private renderer!: THREE.WebGLRenderer;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private stadium!: StadiumRig;
+  private lastStadiumKey = '';
   private shadowTexture: THREE.CanvasTexture;
 
   private ballMesh!: THREE.Mesh;
@@ -277,6 +296,12 @@ export class FootballEngine {
       penAway?: number,
       isKnockout?: boolean,
     ) => void,
+    initialConfig?: {
+      language?: Language;
+      commentatorEnabled?: boolean;
+      stadiumTheme?: StadiumTheme;
+      weather?: WeatherType;
+    },
   ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
@@ -286,32 +311,32 @@ export class FootballEngine {
       this.emitHud();
     });
 
-    this.isSoftwareGl = detectSoftwareWebGL();
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
-    );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(
-      container.clientWidth || window.innerWidth,
-      container.clientHeight || window.innerHeight,
-    );
+    if (initialConfig?.language) {
+      this.language = initialConfig.language;
+      this.commentator.setLanguage(initialConfig.language);
+    }
+    if (typeof initialConfig?.commentatorEnabled === 'boolean') {
+      this.commentator.setEnabled(initialConfig.commentatorEnabled);
+    }
+    if (initialConfig?.stadiumTheme) {
+      this.stadiumTheme = initialConfig.stadiumTheme;
+    }
+    if (initialConfig?.weather) {
+      this.weather = initialConfig.weather;
+    }
 
-    container.innerHTML = '';
-    container.appendChild(this.renderer.domElement);
+    this.handleResize = this.handleResize.bind(this);
+    this.handleKeyDown = this.handleKeyDown.bind(this);
+    this.handleKeyUp = this.handleKeyUp.bind(this);
+    this.handleContextLost = this.handleContextLost.bind(this);
+    this.handleContextRestored = this.handleContextRestored.bind(this);
+    this.handleVisibilityChange = this.handleVisibilityChange.bind(this);
+
+    this.isSoftwareGl = detectSoftwareWebGL();
+    this.isMobileGpu = detectMobileGpu();
 
     this.scene = new THREE.Scene();
-
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    this.initRenderer(false);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -320,47 +345,241 @@ export class FootballEngine {
     this.camera.lookAt(0, 0, 0);
 
     this.shadowTexture = createContactShadowTexture();
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.getSafeAnisotropy();
 
     this.stadium = buildStadium(
       this.scene,
       this.homeClub.primaryColor,
       this.awayClub.primaryColor,
       maxAniso,
-      this.isSoftwareGl,
+      this.isSoftwareGl || this.safeModeGpu,
       this.stadiumTheme,
       this.weather,
+      this.isMobileGpu || this.safeModeGpu,
     );
+    this.lastStadiumKey = this.computeStadiumKey();
     this.buildBall(maxAniso);
     this.buildReferee(maxAniso);
     this.rebuildTeams(this.homeClub, this.awayClub);
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+    if (!this.isSoftwareGl && !this.isMobileGpu) {
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Ignore shader pre-warm failure on constrained GPUs
+      }
     }
-
-    this.handleResize = this.handleResize.bind(this);
-    this.handleKeyDown = this.handleKeyDown.bind(this);
-    this.handleKeyUp = this.handleKeyUp.bind(this);
-    this.handleContextLost = this.handleContextLost.bind(this);
 
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
-    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
     this.emitHud();
     this.startLoop();
   }
 
+  private getSafeAnisotropy(): number {
+    try {
+      return Math.min(this.renderer.capabilities.getMaxAnisotropy(), 4);
+    } catch {
+      return 1;
+    }
+  }
+
+  private computeStadiumKey(): string {
+    return `${this.homeClub.primaryColor}|${this.awayClub.primaryColor}|${this.stadiumTheme}|${this.safeModeGpu ? 'safe' : 'std'}`;
+  }
+
+  private setupEnvironmentMap(): void {
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
+    }
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const room = new RoomEnvironment();
+      this.envRenderTarget = pmrem.fromScene(room, 0.04);
+      this.scene.environment = this.envRenderTarget.texture;
+      room.dispose();
+      pmrem.dispose();
+    } catch {
+      this.scene.environment = null;
+    }
+  }
+
+  private initRenderer(forceSafeMode: boolean): void {
+    if (forceSafeMode) this.safeModeGpu = true;
+    const lowVram = this.isSoftwareGl || this.isMobileGpu || this.safeModeGpu;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !lowVram,
+        powerPreference: lowVram ? 'default' : 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      });
+    } catch {
+      this.safeModeGpu = true;
+      renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      });
+    }
+
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+
+    const dprCap =
+      this.isSoftwareGl || this.safeModeGpu ? 1 : this.isMobileGpu ? 1.25 : 2;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
+
+    renderer.shadowMap.enabled = !this.isSoftwareGl && !this.safeModeGpu;
+    renderer.shadowMap.type = this.isMobileGpu
+      ? THREE.PCFShadowMap
+      : THREE.PCFSoftShadowMap;
+    renderer.setSize(
+      this.container.clientWidth || window.innerWidth,
+      this.container.clientHeight || window.innerHeight,
+    );
+
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.backgroundColor = '#09101f';
+
+    this.container.innerHTML = '';
+    this.container.appendChild(renderer.domElement);
+
+    renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost, false);
+    renderer.domElement.addEventListener(
+      'webglcontextrestored',
+      this.handleContextRestored,
+      false,
+    );
+
+    this.renderer = renderer;
+    this.setupEnvironmentMap();
+  }
+
+  private markAllTexturesForUpload(): void {
+    const seen = new Set<THREE.Texture>();
+    const flag = (tex: THREE.Texture | null | undefined) => {
+      if (tex && !seen.has(tex)) {
+        seen.add(tex);
+        tex.needsUpdate = true;
+      }
+    };
+    flag(this.shadowTexture);
+    this.scene.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        const std = mat as THREE.MeshStandardMaterial;
+        flag(std?.map);
+        flag(std?.emissiveMap);
+      }
+    });
+  }
+
   private handleContextLost(e: Event): void {
     e.preventDefault();
+    if (this.disposed) return;
+    this.contextLost = true;
+    // Immediately hide broken canvas so Chrome never flashes a white broken-canvas icon
+    if (this.renderer?.domElement) {
+      this.renderer.domElement.style.visibility = 'hidden';
+    }
+    this.emitHud();
+
+    if (this.contextRecoveryTimer !== null) {
+      window.clearTimeout(this.contextRecoveryTimer);
+    }
+    // If browser doesn't auto-restore within 1.8s, rebuild renderer in low-VRAM safe mode
+    this.contextRecoveryTimer = window.setTimeout(() => {
+      this.contextRecoveryTimer = null;
+      if (!this.disposed && this.contextLost) {
+        this.recoverWebGLContext();
+      }
+    }, 1800);
+  }
+
+  private handleContextRestored(): void {
+    if (this.disposed) return;
+    if (this.contextRecoveryTimer !== null) {
+      window.clearTimeout(this.contextRecoveryTimer);
+      this.contextRecoveryTimer = null;
+    }
+    this.contextLost = false;
+    if (this.renderer?.domElement) {
+      this.renderer.domElement.style.visibility = 'visible';
+    }
+    this.setupEnvironmentMap();
+    this.markAllTexturesForUpload();
+    this.handleResize();
+    this.emitHud();
+  }
+
+  /**
+   * Rebuilds the WebGLRenderer in low-VRAM safe mode while preserving the active
+   * match state (score, clock, players, ball, and camera).
+   */
+  public recoverWebGLContext(): void {
+    if (this.disposed) return;
+    if (this.contextRecoveryTimer !== null) {
+      window.clearTimeout(this.contextRecoveryTimer);
+      this.contextRecoveryTimer = null;
+    }
+    try {
+      if (this.renderer) {
+        this.renderer.domElement.removeEventListener(
+          'webglcontextlost',
+          this.handleContextLost,
+        );
+        this.renderer.domElement.removeEventListener(
+          'webglcontextrestored',
+          this.handleContextRestored,
+        );
+        this.renderer.dispose();
+      }
+      this.initRenderer(true);
+      if (this.stadium) {
+        this.stadium.keyLight.castShadow = false;
+        if (this.stadium.keyLight.shadow.map) {
+          this.stadium.keyLight.shadow.map.dispose();
+          this.stadium.keyLight.shadow.map = null;
+        }
+      }
+      this.markAllTexturesForUpload();
+      this.contextLost = false;
+      this.handleResize();
+      this.emitHud();
+    } catch {
+      this.contextLost = true;
+      this.emitHud();
+    }
+  }
+
+  private handleVisibilityChange(): void {
+    if (this.disposed || document.hidden) return;
+    try {
+      const gl = this.renderer?.getContext();
+      if (this.contextLost || !gl || gl.isContextLost()) {
+        this.recoverWebGLContext();
+      }
+    } catch {
+      this.recoverWebGLContext();
+    }
   }
 
   private handleResize(): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.renderer) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -417,18 +636,26 @@ export class FootballEngine {
     };
   }
 
-  private rebuildStadiumMesh(): void {
+  private rebuildStadiumMesh(force = false): void {
+    const nextKey = this.computeStadiumKey();
+    if (!force && nextKey === this.lastStadiumKey && this.stadium) {
+      this.stadium.applyLighting(this.lighting);
+      this.stadium.setWeather(this.weather);
+      return;
+    }
     this.stadium.dispose();
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.getSafeAnisotropy();
     this.stadium = buildStadium(
       this.scene,
       this.homeClub.primaryColor,
       this.awayClub.primaryColor,
       maxAniso,
-      this.isSoftwareGl,
+      this.isSoftwareGl || this.safeModeGpu,
       this.stadiumTheme,
       this.weather,
+      this.isMobileGpu || this.safeModeGpu,
     );
+    this.lastStadiumKey = nextKey;
     this.stadium.applyLighting(this.lighting);
     this.stadium.setWeather(this.weather);
   }
@@ -436,10 +663,11 @@ export class FootballEngine {
   private rebuildTeams(home: ClubKit, away: ClubKit): void {
     for (const p of this.players) {
       this.scene.remove(p.rig.root);
+      disposeCharacterRig(p.rig, this.shadowTexture);
     }
     this.players = [];
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.getSafeAnisotropy();
 
     const spawnClub = (club: ClubKit, team: TeamSide) => {
       club.roster.forEach((member, idx) => {
@@ -652,7 +880,8 @@ export class FootballEngine {
     target.stunTimer = 0;
 
     this.scene.remove(target.rig.root);
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    disposeCharacterRig(target.rig, this.shadowTexture);
+    const maxAniso = this.getSafeAnisotropy();
     const newRig = buildCharacterRig({
       jerseyColor: this.homeClub.primaryColor,
       secondaryColor: this.homeClub.secondaryColor,
@@ -3210,11 +3439,20 @@ export class FootballEngine {
       cameraMode: this.cameraMode,
       lighting: this.lighting,
       crowdExcitement: this.crowdExcitement,
+      webglLost: this.contextLost,
     });
   }
 
   private afterDraw(cb: () => void): void {
+    if (this.contextLost) {
+      this.frameId = window.setTimeout(cb, 120);
+      return;
+    }
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || gl.isContextLost?.()) {
+      this.frameId = window.setTimeout(cb, 120);
+      return;
+    }
     const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
     if (!sync) {
       this.frameId = window.setTimeout(cb, 80);
@@ -3222,8 +3460,12 @@ export class FootballEngine {
     }
     gl.flush();
     const poll = () => {
-      if (this.disposed) {
-        gl.deleteSync(sync);
+      if (this.disposed || this.contextLost) {
+        try {
+          gl.deleteSync(sync);
+        } catch {
+          // Context lost
+        }
         return;
       }
       const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
@@ -3246,7 +3488,14 @@ export class FootballEngine {
       this.lastTime = now;
 
       this.updateSimulation(dt);
-      this.renderer.render(this.scene, this.camera);
+      if (!this.contextLost) {
+        try {
+          this.renderer.render(this.scene, this.camera);
+        } catch {
+          this.contextLost = true;
+          this.emitHud();
+        }
+      }
 
       this.hudEmitAccum += dt;
       if (this.hudEmitAccum >= 0.08) {
@@ -3272,27 +3521,62 @@ export class FootballEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    if (this.contextRecoveryTimer !== null) {
+      window.clearTimeout(this.contextRecoveryTimer);
+      this.contextRecoveryTimer = null;
+    }
 
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
-    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    if (this.renderer?.domElement) {
+      this.renderer.domElement.removeEventListener(
+        'webglcontextlost',
+        this.handleContextLost,
+      );
+      this.renderer.domElement.removeEventListener(
+        'webglcontextrestored',
+        this.handleContextRestored,
+      );
+    }
 
     this.audio.dispose();
     this.commentator.dispose();
     this.stadium.dispose();
 
-    this.scene.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose();
-        if (Array.isArray(mesh.material)) {
-          mesh.material.forEach((m) => m.dispose());
-        } else {
-          mesh.material?.dispose();
-        }
-      }
-    });
+    for (const p of this.players) {
+      this.scene.remove(p.rig.root);
+      disposeCharacterRig(p.rig, this.shadowTexture);
+    }
+    this.players = [];
+
+    if (this.referee) {
+      this.scene.remove(this.referee.rig.root);
+      disposeCharacterRig(this.referee.rig, this.shadowTexture);
+    }
+
+    if (this.ballMesh) {
+      this.scene.remove(this.ballMesh);
+      this.ballMesh.geometry.dispose();
+      const mat = this.ballMesh.material as THREE.MeshStandardMaterial;
+      mat.map?.dispose();
+      mat.dispose();
+    }
+    if (this.ballShadow) {
+      this.scene.remove(this.ballShadow);
+      this.ballShadow.geometry.dispose();
+      (this.ballShadow.material as THREE.Material).dispose();
+    }
+
+    this.shadowTexture.dispose();
+
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
+      this.scene.environment = null;
+    }
+
     this.renderer.dispose();
   }
 }

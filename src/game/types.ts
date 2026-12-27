@@ -201,6 +201,7 @@ export interface GameHudSnapshot {
   cameraMode: CameraMode;
   lighting: StadiumLighting;
   crowdExcitement: number; // 0..1
+  webglLost?: boolean;
 }
 
 export interface CareerMatchRecord {

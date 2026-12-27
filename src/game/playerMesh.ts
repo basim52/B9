@@ -19,6 +19,59 @@ export interface ArticulatedCharacterRig {
 const SKIN_TONES = ['#f1c29b', '#d99e73', '#b87a52', '#8c5535', '#e4b28a'];
 const HAIR_COLORS = ['#18181b', '#2c1e16', '#4a3220', '#111827'];
 
+// Shared static character geometries so all 15 characters reuse GPU vertex buffers
+interface SharedCharacterGeos {
+  pelvis: THREE.BoxGeometry;
+  chest: THREE.CylinderGeometry;
+  shoulderCap: THREE.BoxGeometry;
+  neck: THREE.CylinderGeometry;
+  cranium: THREE.SphereGeometry;
+  hairCap: THREE.SphereGeometry;
+  eye: THREE.BoxGeometry;
+  upperArm: THREE.CylinderGeometry;
+  forearm: THREE.CylinderGeometry;
+  handOutfield: THREE.SphereGeometry;
+  handGK: THREE.SphereGeometry;
+  refCard: THREE.BoxGeometry;
+  thigh: THREE.CylinderGeometry;
+  knee: THREE.CylinderGeometry;
+  sock: THREE.CylinderGeometry;
+  boot: THREE.BoxGeometry;
+  shadowPlane: THREE.PlaneGeometry;
+  indicatorRing: THREE.RingGeometry;
+  powerArc: THREE.RingGeometry;
+}
+
+let sharedGeos: SharedCharacterGeos | null = null;
+
+function getSharedCharacterGeos(): SharedCharacterGeos {
+  if (sharedGeos) return sharedGeos;
+  const chest = new THREE.CylinderGeometry(0.24, 0.21, 0.56, 12);
+  chest.scale(1.08, 1, 0.72);
+  sharedGeos = {
+    pelvis: new THREE.BoxGeometry(0.46, 0.24, 0.28),
+    chest,
+    shoulderCap: new THREE.BoxGeometry(0.56, 0.14, 0.24),
+    neck: new THREE.CylinderGeometry(0.075, 0.085, 0.12, 8),
+    cranium: new THREE.SphereGeometry(0.165, 14, 12),
+    hairCap: new THREE.SphereGeometry(0.172, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    eye: new THREE.BoxGeometry(0.036, 0.022, 0.02),
+    upperArm: new THREE.CylinderGeometry(0.072, 0.062, 0.26, 8),
+    forearm: new THREE.CylinderGeometry(0.056, 0.048, 0.28, 8),
+    handOutfield: new THREE.SphereGeometry(0.052, 8, 8),
+    handGK: new THREE.SphereGeometry(0.07, 8, 8),
+    refCard: new THREE.BoxGeometry(0.11, 0.16, 0.015),
+    thigh: new THREE.CylinderGeometry(0.095, 0.08, 0.32, 8),
+    knee: new THREE.CylinderGeometry(0.072, 0.066, 0.16, 8),
+    sock: new THREE.CylinderGeometry(0.066, 0.056, 0.34, 8),
+    boot: new THREE.BoxGeometry(0.11, 0.1, 0.24),
+    shadowPlane: new THREE.PlaneGeometry(1.15, 1.15),
+    indicatorRing: new THREE.RingGeometry(0.62, 0.78, 28),
+    powerArc: new THREE.RingGeometry(0.84, 1.02, 24),
+  };
+  return sharedGeos;
+}
+
 export interface CharacterBuildOptions {
   jerseyColor: string;
   secondaryColor: string;
@@ -37,6 +90,7 @@ export interface CharacterBuildOptions {
  * pivoted precisely at bottom-center (y = 0) so boots sit flush on the stadium turf.
  */
 export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedCharacterRig {
+  const geos = getSharedCharacterGeos();
   const root = new THREE.Group();
   const bodyTilt = new THREE.Group();
   root.add(bodyTilt);
@@ -100,8 +154,7 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   });
 
   // 1. Pelvis / Shorts hip block (y ≈ 0.96)
-  const pelvisGeo = new THREE.BoxGeometry(0.46, 0.24, 0.28);
-  const pelvis = new THREE.Mesh(pelvisGeo, shortsMat);
+  const pelvis = new THREE.Mesh(geos.pelvis, shortsMat);
   pelvis.position.set(0, 0.96, 0);
   pelvis.castShadow = true;
   bodyTilt.add(pelvis);
@@ -111,9 +164,7 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   torso.position.set(0, 1.06, 0);
   bodyTilt.add(torso);
 
-  const chestGeo = new THREE.CylinderGeometry(0.24, 0.21, 0.56, 12);
-  chestGeo.scale(1.08, 1, 0.72);
-  const chest = new THREE.Mesh(chestGeo, jerseyMat);
+  const chest = new THREE.Mesh(geos.chest, jerseyMat);
   chest.position.set(0, 0.28, 0);
   // Rotate so back number faces -Z (behind player when facing +Z)
   chest.rotation.y = Math.PI;
@@ -121,10 +172,7 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   torso.add(chest);
 
   // Shoulder trim cap
-  const shoulderCap = new THREE.Mesh(
-    new THREE.BoxGeometry(0.56, 0.14, 0.24),
-    sleeveMat,
-  );
+  const shoulderCap = new THREE.Mesh(geos.shoulderCap, sleeveMat);
   shoulderCap.position.set(0, 0.49, 0);
   shoulderCap.castShadow = true;
   torso.add(shoulderCap);
@@ -134,28 +182,25 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   head.position.set(0, 0.58, 0);
   torso.add(head);
 
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.12, 8), skinMat);
+  const neck = new THREE.Mesh(geos.neck, skinMat);
   neck.position.set(0, 0.05, 0);
   head.add(neck);
 
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.165, 14, 12), skinMat);
+  const cranium = new THREE.Mesh(geos.cranium, skinMat);
   cranium.position.set(0, 0.21, 0);
   cranium.scale.set(0.95, 1.06, 1.0);
   cranium.castShadow = true;
   head.add(cranium);
 
   // Sculpted hair cap
-  const hairCap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.172, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-    hairMat,
-  );
+  const hairCap = new THREE.Mesh(geos.hairCap, hairMat);
   hairCap.position.set(0, 0.23, -0.015);
   hairCap.rotation.x = -0.18;
   head.add(hairCap);
 
   // Subtle face orientation marker (eyes/brows on +Z front face)
   const eyeMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.4 });
-  const leftEye = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.022, 0.02), eyeMat);
+  const leftEye = new THREE.Mesh(geos.eye, eyeMat);
   leftEye.position.set(-0.055, 0.22, 0.155);
   const rightEye = leftEye.clone();
   rightEye.position.x = 0.055;
@@ -166,24 +211,18 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     const arm = new THREE.Group();
     arm.position.set(side * 0.31, 0.5, 0);
 
-    const upper = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.072, 0.062, 0.26, 8),
-      opts.isGoalkeeper ? sleeveMat : sleeveMat,
-    );
+    const upper = new THREE.Mesh(geos.upperArm, sleeveMat);
     upper.position.set(0, -0.13, 0);
     upper.castShadow = true;
     arm.add(upper);
 
-    const forearm = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.056, 0.048, 0.28, 8),
-      opts.isGoalkeeper ? sleeveMat : skinMat,
-    );
+    const forearm = new THREE.Mesh(geos.forearm, opts.isGoalkeeper ? sleeveMat : skinMat);
     forearm.position.set(0, -0.37, 0.02);
     forearm.castShadow = true;
     arm.add(forearm);
 
     const hand = new THREE.Mesh(
-      new THREE.SphereGeometry(opts.isGoalkeeper ? 0.07 : 0.052, 8, 8),
+      opts.isGoalkeeper ? geos.handGK : geos.handOutfield,
       opts.isGoalkeeper ? gloveMat : skinMat,
     );
     hand.position.set(0, -0.52, 0.03);
@@ -200,7 +239,7 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   let cardMesh: THREE.Mesh | undefined;
   if (opts.isReferee) {
     cardMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.11, 0.16, 0.015),
+      geos.refCard,
       new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.4 }),
     );
     cardMesh.position.set(0, -0.58, 0.06);
@@ -213,22 +252,22 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     const leg = new THREE.Group();
     leg.position.set(side * 0.13, 0.9, 0);
 
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.08, 0.32, 8), shortsMat);
+    const thigh = new THREE.Mesh(geos.thigh, shortsMat);
     thigh.position.set(0, -0.16, 0);
     thigh.castShadow = true;
     leg.add(thigh);
 
-    const knee = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.066, 0.16, 8), skinMat);
+    const knee = new THREE.Mesh(geos.knee, skinMat);
     knee.position.set(0, -0.38, 0);
     leg.add(knee);
 
-    const sock = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.056, 0.34, 8), socksMat);
+    const sock = new THREE.Mesh(geos.sock, socksMat);
     sock.position.set(0, -0.62, 0);
     sock.castShadow = true;
     leg.add(sock);
 
     // Football boot with toe box facing +Z
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.1, 0.24), bootMat);
+    const boot = new THREE.Mesh(geos.boot, bootMat);
     boot.position.set(0, -0.84, 0.045);
     boot.castShadow = true;
     leg.add(boot);
@@ -242,7 +281,7 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
 
   // Soft contact shadow plane directly beneath boots (offset y=0.025 to avoid Z-fighting)
   const shadowPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.15, 1.15),
+    geos.shadowPlane,
     new THREE.MeshBasicMaterial({
       map: opts.shadowTexture,
       transparent: true,
@@ -259,7 +298,7 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   let powerArc: THREE.Mesh | undefined;
   if (!opts.isReferee) {
     indicatorRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.62, 0.78, 28),
+      geos.indicatorRing,
       new THREE.MeshBasicMaterial({
         color: '#facc15',
         side: THREE.DoubleSide,
@@ -274,7 +313,7 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     root.add(indicatorRing);
 
     powerArc = new THREE.Mesh(
-      new THREE.RingGeometry(0.84, 1.02, 24),
+      geos.powerArc,
       new THREE.MeshBasicMaterial({
         color: '#22c55e',
         side: THREE.DoubleSide,
@@ -303,6 +342,31 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     powerArc,
     shadowPlane,
   };
+}
+
+/**
+ * Safely disposes all per-character materials and jersey textures without
+ * touching shared character BufferGeometries or the shared contact shadow texture.
+ */
+export function disposeCharacterRig(
+  rig: ArticulatedCharacterRig,
+  sharedShadowTexture?: THREE.Texture,
+): void {
+  const seenMats = new Set<THREE.Material>();
+  rig.root.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    const mesh = obj as THREE.Mesh;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat || seenMats.has(mat)) continue;
+      seenMats.add(mat);
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std.map && std.map !== sharedShadowTexture) {
+        std.map.dispose();
+      }
+      mat.dispose();
+    }
+  });
 }
 
 /**

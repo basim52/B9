@@ -5,9 +5,13 @@ import * as THREE from 'three';
  * player back-numbered jerseys, stadium LED ad boards, and soft contact shadows.
  */
 
-export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const w = 2048;
-  const h = 1360;
+export function createPitchTexture(
+  maxAnisotropy: number,
+  compact = false,
+): THREE.CanvasTexture {
+  const w = compact ? 1024 : 1536;
+  const h = compact ? 680 : 1020;
+  const scale = w / 2048;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -18,8 +22,8 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.fillRect(0, 0, w, h);
 
   // Pitch inner bounds in texture space (leaving turf apron around touchlines)
-  const padX = 110;
-  const padY = 95;
+  const padX = 110 * scale;
+  const padY = 95 * scale;
   const pitchW = w - padX * 2;
   const pitchH = h - padY * 2;
 
@@ -38,7 +42,8 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
   }
 
   // Fine organic grass grain specks
-  for (let i = 0; i < 16000; i++) {
+  const grainCount = compact ? 4500 : 10000;
+  for (let i = 0; i < grainCount; i++) {
     const gx = Math.random() * w;
     const gy = Math.random() * h;
     ctx.fillStyle =
@@ -48,7 +53,7 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
 
   // Subtle wear around goal mouths and center spot
   const drawWear = (cx: number, cy: number, rx: number, ry: number) => {
-    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
+    const grad = ctx.createRadialGradient(cx, cy, 4 * scale, cx, cy, rx);
     grad.addColorStop(0, 'rgba(130, 118, 66, 0.22)');
     grad.addColorStop(1, 'rgba(130, 118, 66, 0)');
     ctx.save();
@@ -60,13 +65,13 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
     ctx.fill();
     ctx.restore();
   };
-  drawWear(padX + 26, h / 2, 70, 95);
-  drawWear(w - padX - 26, h / 2, 70, 95);
+  drawWear(padX + 26 * scale, h / 2, 70 * scale, 95 * scale);
+  drawWear(w - padX - 26 * scale, h / 2, 70 * scale, 95 * scale);
 
   // Crisp FIFA white lines
   ctx.strokeStyle = 'rgba(248, 250, 252, 0.94)';
   ctx.fillStyle = 'rgba(248, 250, 252, 0.96)';
-  ctx.lineWidth = 6;
+  ctx.lineWidth = Math.max(3, 6 * scale);
   ctx.lineCap = 'square';
 
   // Outer boundary
@@ -86,7 +91,7 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
 
   // Center spot
   ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 7, 0, Math.PI * 2);
+  ctx.arc(w / 2, h / 2, Math.max(3.5, 7 * scale), 0, Math.PI * 2);
   ctx.fill();
 
   // Penalty areas (16.5m x 40.32m on 105m x 68m)
@@ -101,12 +106,13 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
 
   // Penalty spots (11m)
   const spotDist = (11 / 105) * pitchW;
+  const spotR = Math.max(3, 6 * scale);
 
   // Left penalty box & 6-yard box
   ctx.strokeRect(padX, penTop, penW, penH);
   ctx.strokeRect(padX, sixTop, sixW, sixH);
   ctx.beginPath();
-  ctx.arc(padX + spotDist, h / 2, 6, 0, Math.PI * 2);
+  ctx.arc(padX + spotDist, h / 2, spotR, 0, Math.PI * 2);
   ctx.fill();
 
   // Left penalty arc (outside 18-yard box)
@@ -119,7 +125,7 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.strokeRect(padX + pitchW - penW, penTop, penW, penH);
   ctx.strokeRect(padX + pitchW - sixW, sixTop, sixW, sixH);
   ctx.beginPath();
-  ctx.arc(padX + pitchW - spotDist, h / 2, 6, 0, Math.PI * 2);
+  ctx.arc(padX + pitchW - spotDist, h / 2, spotR, 0, Math.PI * 2);
   ctx.fill();
 
   // Right penalty arc
@@ -134,7 +140,7 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.stroke();
 
   // 4 Corner arcs
-  const cornerR = 22;
+  const cornerR = 22 * scale;
   ctx.beginPath();
   ctx.arc(padX, padY, cornerR, 0, Math.PI / 2);
   ctx.stroke();
@@ -153,13 +159,14 @@ export function createPitchTexture(maxAnisotropy: number): THREE.CanvasTexture {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = maxAnisotropy;
+  texture.anisotropy = Math.min(maxAnisotropy, 4);
   texture.needsUpdate = true;
   return texture;
 }
 
 export function createBallTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 512;
+  const size = 256;
+  const s = size / 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -171,7 +178,7 @@ export function createBallTexture(maxAnisotropy: number): THREE.CanvasTexture {
 
   // Subtle stitched seam grid
   ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.5;
   for (let i = 0; i <= 8; i++) {
     ctx.beginPath();
     ctx.moveTo((size / 8) * i, 0);
@@ -193,7 +200,7 @@ export function createBallTexture(maxAnisotropy: number): THREE.CanvasTexture {
     ctx.fillStyle = fill;
     ctx.fill();
     ctx.strokeStyle = stroke;
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 2.5;
     ctx.stroke();
   };
 
@@ -215,9 +222,9 @@ export function createBallTexture(maxAnisotropy: number): THREE.CanvasTexture {
 
   positions.forEach(([x, y], idx) => {
     drawPentagon(
-      x,
-      y,
-      36,
+      x * s,
+      y * s,
+      36 * s,
       idx % 3 === 0 ? '#0f172a' : '#1e293b',
       idx % 2 === 0 ? '#f59e0b' : '#38bdf8',
     );
@@ -225,7 +232,7 @@ export function createBallTexture(maxAnisotropy: number): THREE.CanvasTexture {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = maxAnisotropy;
+  texture.anisotropy = Math.min(maxAnisotropy, 4);
   texture.needsUpdate = true;
   return texture;
 }
@@ -236,8 +243,8 @@ export function createJerseyTexture(
   jerseyNumber: number,
   maxAnisotropy: number,
 ): THREE.CanvasTexture {
-  const w = 256;
-  const h = 256;
+  const w = 192;
+  const h = 192;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -249,28 +256,28 @@ export function createJerseyTexture(
 
   // Subtle vertical jacquard athletic stripes
   ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  for (let x = 0; x < w; x += 32) {
-    ctx.fillRect(x, 0, 14, h);
+  for (let x = 0; x < w; x += 24) {
+    ctx.fillRect(x, 0, 10, h);
   }
 
   // Collar band at top
   ctx.fillStyle = secondaryColor;
-  ctx.fillRect(0, 0, w, 18);
+  ctx.fillRect(0, 0, w, 14);
 
   // Side accent stripes
-  ctx.fillRect(0, 18, 12, h - 18);
-  ctx.fillRect(w - 12, 18, 12, h - 18);
+  ctx.fillRect(0, 14, 9, h - 14);
+  ctx.fillRect(w - 9, 14, 9, h - 14);
 
-  // Crisp jersey number on back (around u=0.5) and smaller crest bar on front
+  // Crisp jersey number on back (around u=0.5)
   ctx.fillStyle = secondaryColor;
-  ctx.font = '800 108px "Cairo", sans-serif';
+  ctx.font = '800 82px "Cairo", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(String(jerseyNumber), w * 0.5, h * 0.52);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = maxAnisotropy;
+  texture.anisotropy = Math.min(maxAnisotropy, 4);
   texture.needsUpdate = true;
   return texture;
 }
@@ -311,7 +318,7 @@ export function createAdBoardTexture(maxAnisotropy: number): THREE.CanvasTexture
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.repeat.set(3, 1);
-  texture.anisotropy = maxAnisotropy;
+  texture.anisotropy = Math.min(maxAnisotropy, 4);
   texture.needsUpdate = true;
   return texture;
 }
@@ -335,16 +342,16 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
 }
 
 export function createGoalNetTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 256;
+  const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
   ctx.strokeStyle = 'rgba(241, 245, 249, 0.78)';
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 2.5;
 
-  const step = 32;
+  const step = 16;
   for (let i = 0; i <= size; i += step) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
@@ -362,7 +369,7 @@ export function createGoalNetTexture(maxAnisotropy: number): THREE.CanvasTexture
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(6, 2.5);
-  texture.anisotropy = maxAnisotropy;
+  texture.anisotropy = Math.min(maxAnisotropy, 4);
   texture.needsUpdate = true;
   return texture;
 }
