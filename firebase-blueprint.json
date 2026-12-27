@@ -1,0 +1,80 @@
+{
+  "entities": {
+    "UserCareer": {
+      "title": "UserCareer",
+      "description": "Private football manager career profile, earned coins, player upgrades, custom club kit, and match history.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "managerName": { "type": "string", "description": "Display name of the football manager" },
+        "language": { "type": "string", "enum": ["ar", "en"] },
+        "selectedClubId": { "type": "string" },
+        "preferredHalfMinutes": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "matchesPlayed": { "type": "number" },
+        "wins": { "type": "number" },
+        "draws": { "type": "number" },
+        "losses": { "type": "number" },
+        "goalsFor": { "type": "number" },
+        "goalsAgainst": { "type": "number" },
+        "cleanSheets": { "type": "number" },
+        "trophies": { "type": "number" },
+        "coins": { "type": "number" },
+        "speedLevel": { "type": "number" },
+        "shootingLevel": { "type": "number" },
+        "passingLevel": { "type": "number" },
+        "customClubJson": { "type": "string", "description": "Serialized custom club configuration" },
+        "historyJson": { "type": "string", "description": "Serialized recent match records" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "managerName",
+        "matchesPlayed",
+        "wins",
+        "trophies",
+        "coins",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Publicly visible non-PII manager ranking entry on the Champions Pitch 3D global leaderboard.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "managerName": { "type": "string", "description": "Public manager alias" },
+        "clubName": { "type": "string", "description": "Active club display name" },
+        "clubColor": { "type": "string", "description": "Hex color of the club kit" },
+        "matchesPlayed": { "type": "number" },
+        "wins": { "type": "number" },
+        "trophies": { "type": "number" },
+        "goalsFor": { "type": "number" },
+        "points": { "type": "number", "description": "Computed leaderboard ranking score" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "managerName",
+        "clubName",
+        "clubColor",
+        "matchesPlayed",
+        "wins",
+        "trophies",
+        "goalsFor",
+        "points",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserCareer" },
+      "description": "Owner-only career profile document keyed by Firebase Auth UID."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Global leaderboard ranking document keyed by owner UID, publicly readable without PII and writable only by the owner."
+    }
+  }
+}

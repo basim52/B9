@@ -316,6 +316,7 @@ export function animateCharacterRig(
     phase: number;
     kickTimer: number;
     tackleTimer: number;
+    skillTimer?: number;
     diveDir: number; // -1 left, 0 none, 1 right
     diveTimer: number;
     celebrating: boolean;
@@ -329,6 +330,7 @@ export function animateCharacterRig(
     phase,
     kickTimer,
     tackleTimer,
+    skillTimer = 0,
     diveDir,
     diveTimer,
     celebrating,
@@ -361,6 +363,21 @@ export function animateCharacterRig(
     rig.leftLeg.rotation.x = 0.55;
     rig.leftArm.rotation.x = 0.8;
     rig.rightArm.rotation.x = -0.5;
+    return;
+  }
+
+  if (skillTimer > 0) {
+    // 360° Roulette Skill Move Spin!
+    const progress = 1 - Math.min(1, skillTimer / 0.48);
+    rig.bodyTilt.rotation.y = progress * Math.PI * 2;
+    rig.bodyTilt.rotation.x = 0.22;
+    rig.bodyTilt.position.y = Math.sin(progress * Math.PI) * 0.16;
+    rig.leftArm.rotation.z = 0.65;
+    rig.rightArm.rotation.z = -0.65;
+    rig.leftArm.rotation.x = -0.35;
+    rig.rightArm.rotation.x = 0.35;
+    rig.leftLeg.rotation.x = Math.sin(progress * Math.PI * 2) * 0.7;
+    rig.rightLeg.rotation.x = -Math.sin(progress * Math.PI * 2) * 0.7;
     return;
   }
 

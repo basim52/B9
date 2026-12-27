@@ -8,6 +8,12 @@ export type CameraMode = 'broadcast' | 'action' | 'tactical' | 'behind';
 
 export type StadiumLighting = 'night' | 'sunset' | 'day';
 
+export type StadiumTheme = 'european' | 'desert' | 'classic';
+
+export type WeatherType = 'clear' | 'rain';
+
+export type TacticMode = 'attacking' | 'balanced' | 'defensive';
+
 export type DifficultyLevel = 'easy' | 'medium' | 'hard';
 
 export type MatchPhase =
@@ -15,14 +21,30 @@ export type MatchPhase =
   | 'kickoff'
   | 'playing'
   | 'goal_celebration'
+  | 'goal_replay'
   | 'throw_in'
   | 'corner_kick'
   | 'goal_kick'
   | 'free_kick'
   | 'penalty_kick'
+  | 'penalty_shootout'
   | 'offside'
   | 'halftime'
   | 'fulltime';
+
+export interface RosterMember {
+  name: string;
+  nameEn: string;
+  number: number;
+  role: PlayerRole;
+  speed: number;
+  shooting: number;
+  passing: number;
+}
+
+export interface BenchMember extends RosterMember {
+  used?: boolean;
+}
 
 export interface ClubKit {
   id: string;
@@ -39,22 +61,84 @@ export interface ClubKit {
   gkColor: string;
   accentHex: string;
   rating: number;
-  roster: {
-    name: string;
-    nameEn: string;
-    number: number;
-    role: PlayerRole;
-    speed: number;
-    shooting: number;
-    passing: number;
-  }[];
+  roster: RosterMember[];
+  bench?: RosterMember[];
+}
+
+export interface CustomClubConfig {
+  enabled: boolean;
+  name: string;
+  nameEn: string;
+  shortName: string;
+  shortNameEn: string;
+  primaryColor: string;
+  secondaryColor: string;
+  shortsColor: string;
+  accentHex: string;
+  emblem: 'crown' | 'flame' | 'star' | 'shield' | 'bolt';
+}
+
+export interface PlayerUpgrades {
+  speedLevel: number; // 0..5
+  shootingLevel: number; // 0..5
+  passingLevel: number; // 0..5
+}
+
+export const UPGRADE_COSTS = [120, 220, 350, 520, 750] as const;
+
+export type TournamentRound = 'quarter' | 'semi' | 'final' | 'champion' | 'eliminated';
+
+export interface TournamentMatchSlot {
+  id: string;
+  homeId: string;
+  awayId: string;
+  homeGoals?: number;
+  awayGoals?: number;
+  penHome?: number;
+  penAway?: number;
+  winnerId?: string;
+  isPlayerMatch?: boolean;
+}
+
+export interface TournamentState {
+  active: boolean;
+  playerClubId: string;
+  round: TournamentRound;
+  quarterFinals: TournamentMatchSlot[];
+  semiFinals: TournamentMatchSlot[];
+  finalMatch: TournamentMatchSlot | null;
+  championId: string | null;
+}
+
+export interface PenaltyShootoutState {
+  active: boolean;
+  round: number;
+  turn: TeamSide;
+  phase: 'aiming' | 'kicking' | 'result';
+  homeHistory: ('goal' | 'miss')[];
+  awayHistory: ('goal' | 'miss')[];
+  homeScore: number;
+  awayScore: number;
+  finished: boolean;
+  winner: TeamSide | null;
+  lastOutcomeText: string | null;
+}
+
+export interface ActivePlayerSummary {
+  id: string;
+  name: string;
+  nameEn: string;
+  number: number;
+  role: PlayerRole;
+  stamina: number;
+  sentOff: boolean;
 }
 
 export interface MatchEvent {
   id: string;
   minute: number;
   team: TeamSide;
-  type: 'goal' | 'yellow_card' | 'red_card' | 'offside' | 'penalty' | 'foul' | 'corner' | 'save';
+  type: 'goal' | 'yellow_card' | 'red_card' | 'offside' | 'penalty' | 'foul' | 'corner' | 'save' | 'sub';
   playerName: string;
   description: string;
 }
@@ -97,6 +181,16 @@ export interface GameHudSnapshot {
   controlledPlayerNumber: number;
   controlledPlayerStamina: number;
   shotPower: number; // 0..1
+  skillCooldown: number; // 0..1 (0 = ready)
+  tactic: TacticMode;
+  weather: WeatherType;
+  stadiumTheme: StadiumTheme;
+  isReplay: boolean;
+  isKnockout: boolean;
+  subsRemaining: number;
+  activeHomePlayers: ActivePlayerSummary[];
+  homeBench: BenchMember[];
+  shootout: PenaltyShootoutState | null;
   bannerTitle: string | null;
   bannerSubtitle: string | null;
   bannerAccent: 'emerald' | 'amber' | 'rose' | 'sky';
@@ -116,8 +210,10 @@ export interface CareerMatchRecord {
   awayName: string;
   homeGoals: number;
   awayGoals: number;
+  penScore?: string;
   result: 'win' | 'draw' | 'loss';
   difficulty: DifficultyLevel;
+  coinsEarned?: number;
 }
 
 export interface CareerProfile {
@@ -127,6 +223,8 @@ export interface CareerProfile {
   selectedClubId: string;
   preferredHalfMinutes: 2 | 3 | 5;
   difficulty: DifficultyLevel;
+  preferredWeather: WeatherType;
+  preferredStadium: StadiumTheme;
   matchesPlayed: number;
   wins: number;
   draws: number;
@@ -135,8 +233,30 @@ export interface CareerProfile {
   goalsAgainst: number;
   cleanSheets: number;
   trophies: number;
+  coins: number;
+  upgrades: PlayerUpgrades;
+  customClub: CustomClubConfig;
+  tournament: TournamentState | null;
   history: CareerMatchRecord[];
 }
+
+export interface LeaderboardEntry {
+  uid: string;
+  managerName: string;
+  clubName: string;
+  clubColor: string;
+  matchesPlayed: number;
+  wins: number;
+  trophies: number;
+  goalsFor: number;
+  points: number;
+}
+
+const DEFAULT_BENCH_TEMPLATES: RosterMember[] = [
+  { name: 'تركي العمار', nameEn: 'Turki Al-Ammar', number: 14, role: 'ST', speed: 89, shooting: 86, passing: 80 },
+  { name: 'خالد الغنام', nameEn: 'Khalid Al-Ghannam', number: 17, role: 'LW', speed: 91, shooting: 82, passing: 82 },
+  { name: 'عبدالإله المالكي', nameEn: 'Abdulelah Al-Malki', number: 16, role: 'CM', speed: 83, shooting: 76, passing: 87 },
+];
 
 export const CLUBS: ClubKit[] = [
   {
@@ -163,6 +283,7 @@ export const CLUBS: ClubKit[] = [
       { name: 'فهد المولد', nameEn: 'Fahad Al-Muwallad', number: 7, role: 'LW', speed: 91, shooting: 84, passing: 81 },
       { name: 'كريم القحطاني', nameEn: 'Karim Al-Qahtani', number: 9, role: 'ST', speed: 88, shooting: 91, passing: 79 },
     ],
+    bench: DEFAULT_BENCH_TEMPLATES,
   },
   {
     id: 'desert-stars',
@@ -188,6 +309,7 @@ export const CLUBS: ClubKit[] = [
       { name: 'أحمد الغامدي', nameEn: 'Ahmed Al-Ghamdi', number: 11, role: 'LW', speed: 90, shooting: 83, passing: 80 },
       { name: 'رامي السبيعي', nameEn: 'Rami Al-Subaie', number: 9, role: 'ST', speed: 87, shooting: 90, passing: 78 },
     ],
+    bench: DEFAULT_BENCH_TEMPLATES,
   },
   {
     id: 'med-champions',
@@ -213,6 +335,7 @@ export const CLUBS: ClubKit[] = [
       { name: 'حسين الشحات', nameEn: 'Hussein El-Shahat', number: 14, role: 'LW', speed: 89, shooting: 84, passing: 83 },
       { name: 'محمود كهربا', nameEn: 'Mahmoud Kahraba', number: 9, role: 'ST', speed: 88, shooting: 89, passing: 80 },
     ],
+    bench: DEFAULT_BENCH_TEMPLATES,
   },
   {
     id: 'gulf-eagles',
@@ -238,6 +361,111 @@ export const CLUBS: ClubKit[] = [
       { name: 'جاسم جابر', nameEn: 'Jassem Gaber', number: 7, role: 'LW', speed: 86, shooting: 79, passing: 81 },
       { name: 'المعز علي', nameEn: 'Almoez Ali', number: 19, role: 'ST', speed: 89, shooting: 90, passing: 79 },
     ],
+    bench: DEFAULT_BENCH_TEMPLATES,
+  },
+  {
+    id: 'atlas-lions',
+    name: 'أسود الأطلس',
+    nameEn: 'Atlas Lions',
+    shortName: 'أسد',
+    shortNameEn: 'ATL',
+    city: 'الدار البيضاء',
+    cityEn: 'Casablanca',
+    primaryColor: '#991b1b',
+    secondaryColor: '#16a34a',
+    shortsColor: '#14532d',
+    socksColor: '#991b1b',
+    gkColor: '#eab308',
+    accentHex: '#ef4444',
+    rating: 87,
+    roster: [
+      { name: 'ياسين بونو', nameEn: 'Yassine Bounou', number: 1, role: 'GK', speed: 76, shooting: 40, passing: 81 },
+      { name: 'نصير مزراوي', nameEn: 'Noussair Mazraoui', number: 3, role: 'LB', speed: 86, shooting: 68, passing: 84 },
+      { name: 'أشرف حكيمي', nameEn: 'Achraf Hakimi', number: 2, role: 'RB', speed: 94, shooting: 77, passing: 84 },
+      { name: 'سفيان أمرابط', nameEn: 'Sofyan Amrabat', number: 4, role: 'CM', speed: 83, shooting: 72, passing: 85 },
+      { name: 'عز الدين أوناحي', nameEn: 'Azzedine Ounahi', number: 8, role: 'CAM', speed: 87, shooting: 82, passing: 88 },
+      { name: 'حكيم زياش', nameEn: 'Hakim Ziyech', number: 7, role: 'LW', speed: 86, shooting: 87, passing: 90 },
+      { name: 'يوسف النصيري', nameEn: 'Youssef En-Nesyri', number: 19, role: 'ST', speed: 89, shooting: 89, passing: 77 },
+    ],
+    bench: DEFAULT_BENCH_TEMPLATES,
+  },
+  {
+    id: 'andalus-royal',
+    name: 'ملوك الأندلس',
+    nameEn: 'Andalus Royal',
+    shortName: 'ملوك',
+    shortNameEn: 'AND',
+    city: 'مدريد',
+    cityEn: 'Madrid',
+    primaryColor: '#f8fafc',
+    secondaryColor: '#eab308',
+    shortsColor: '#e2e8f0',
+    socksColor: '#f8fafc',
+    gkColor: '#0284c7',
+    accentHex: '#eab308',
+    rating: 88,
+    roster: [
+      { name: 'دافيد سيلفا', nameEn: 'David Casillas', number: 1, role: 'GK', speed: 75, shooting: 45, passing: 82 },
+      { name: 'كارلوس رويز', nameEn: 'Carlos Ruiz', number: 3, role: 'LB', speed: 87, shooting: 71, passing: 83 },
+      { name: 'دانييل توريس', nameEn: 'Daniel Torres', number: 2, role: 'RB', speed: 86, shooting: 70, passing: 84 },
+      { name: 'لوكا مارتين', nameEn: 'Luka Martin', number: 10, role: 'CM', speed: 84, shooting: 82, passing: 92 },
+      { name: 'بيدرو فالديز', nameEn: 'Pedro Valdez', number: 8, role: 'CAM', speed: 88, shooting: 85, passing: 90 },
+      { name: 'فينيسيو راموس', nameEn: 'Vinicio Ramos', number: 7, role: 'LW', speed: 94, shooting: 86, passing: 84 },
+      { name: 'ماركو فيلا', nameEn: 'Marco Villa', number: 9, role: 'ST', speed: 90, shooting: 92, passing: 82 },
+    ],
+    bench: DEFAULT_BENCH_TEMPLATES,
+  },
+  {
+    id: 'cedar-knights',
+    name: 'فرسان الشمال',
+    nameEn: 'Northern Knights',
+    shortName: 'فرس',
+    shortNameEn: 'NKN',
+    city: 'ميلانو',
+    cityEn: 'Milan',
+    primaryColor: '#7c3aed',
+    secondaryColor: '#f8fafc',
+    shortsColor: '#1e1b4b',
+    socksColor: '#7c3aed',
+    gkColor: '#f97316',
+    accentHex: '#8b5cf6',
+    rating: 85,
+    roster: [
+      { name: 'ماركو بوفون', nameEn: 'Marco Donnar', number: 1, role: 'GK', speed: 74, shooting: 42, passing: 79 },
+      { name: 'ثيو كوستا', nameEn: 'Theo Costa', number: 19, role: 'LB', speed: 91, shooting: 73, passing: 81 },
+      { name: 'لوكا باريلا', nameEn: 'Luca Barella', number: 23, role: 'RB', speed: 85, shooting: 74, passing: 85 },
+      { name: 'أندريا روسي', nameEn: 'Andrea Rossi', number: 6, role: 'CM', speed: 82, shooting: 78, passing: 88 },
+      { name: 'نيكولو بيانكي', nameEn: 'Nicolo Bianchi', number: 10, role: 'CAM', speed: 86, shooting: 85, passing: 87 },
+      { name: 'رافاييل سيلفا', nameEn: 'Rafael Silva', number: 11, role: 'LW', speed: 92, shooting: 84, passing: 82 },
+      { name: 'لورينزو مارتيني', nameEn: 'Lorenzo Martini', number: 9, role: 'ST', speed: 88, shooting: 90, passing: 80 },
+    ],
+    bench: DEFAULT_BENCH_TEMPLATES,
+  },
+  {
+    id: 'nile-pharaohs',
+    name: 'نسور النيل',
+    nameEn: 'Nile Eagles',
+    shortName: 'نيل',
+    shortNameEn: 'NIL',
+    city: 'الإسكندرية',
+    cityEn: 'Alexandria',
+    primaryColor: '#0284c7',
+    secondaryColor: '#ffffff',
+    shortsColor: '#0c4a6e',
+    socksColor: '#0284c7',
+    gkColor: '#e11d48',
+    accentHex: '#0ea5e9',
+    rating: 84,
+    roster: [
+      { name: 'أحمد أبو جبل', nameEn: 'Ahmed Gabaski', number: 1, role: 'GK', speed: 73, shooting: 41, passing: 76 },
+      { name: 'محمد حمدي', nameEn: 'Mohamed Hamdy', number: 3, role: 'LB', speed: 84, shooting: 64, passing: 79 },
+      { name: 'عمر كمال', nameEn: 'Omar Kamal', number: 2, role: 'RB', speed: 85, shooting: 67, passing: 80 },
+      { name: 'طارق حامد', nameEn: 'Tarek Hamed', number: 8, role: 'CM', speed: 81, shooting: 74, passing: 84 },
+      { name: 'أحمد زيزو', nameEn: 'Ahmed Zizo', number: 25, role: 'CAM', speed: 89, shooting: 86, passing: 87 },
+      { name: 'عمر مرموش', nameEn: 'Omar Marmoush', number: 7, role: 'LW', speed: 92, shooting: 86, passing: 82 },
+      { name: 'مصطفى محمد', nameEn: 'Mostafa Mohamed', number: 9, role: 'ST', speed: 87, shooting: 89, passing: 78 },
+    ],
+    bench: DEFAULT_BENCH_TEMPLATES,
   },
 ];
 
@@ -254,5 +482,59 @@ export function createEmptyTeamStats(): TeamMatchStats {
     yellowCards: 0,
     redCards: 0,
     saves: 0,
+  };
+}
+
+/**
+ * Applies custom club branding & player upgrade bonuses onto a base ClubKit.
+ */
+export function buildEffectiveHomeClub(
+  baseClub: ClubKit,
+  custom: CustomClubConfig,
+  upgrades: PlayerUpgrades,
+): ClubKit {
+  const speedBonus = upgrades.speedLevel * 3;
+  const shootBonus = upgrades.shootingLevel * 3;
+  const passBonus = upgrades.passingLevel * 3;
+
+  const boostedRoster = baseClub.roster.map((m) => ({
+    ...m,
+    speed: Math.min(99, m.speed + speedBonus),
+    shooting: Math.min(99, m.shooting + shootBonus),
+    passing: Math.min(99, m.passing + passBonus),
+  }));
+
+  const boostedBench = (baseClub.bench || DEFAULT_BENCH_TEMPLATES).map((m) => ({
+    ...m,
+    speed: Math.min(99, m.speed + speedBonus),
+    shooting: Math.min(99, m.shooting + shootBonus),
+    passing: Math.min(99, m.passing + passBonus),
+  }));
+
+  const ratingBoost = Math.round((upgrades.speedLevel + upgrades.shootingLevel + upgrades.passingLevel) * 0.85);
+
+  if (!custom.enabled) {
+    return {
+      ...baseClub,
+      rating: Math.min(99, baseClub.rating + ratingBoost),
+      roster: boostedRoster,
+      bench: boostedBench,
+    };
+  }
+
+  return {
+    ...baseClub,
+    name: custom.name.trim() || baseClub.name,
+    nameEn: custom.nameEn.trim() || baseClub.nameEn,
+    shortName: custom.shortName.trim() || baseClub.shortName,
+    shortNameEn: custom.shortNameEn.trim().toUpperCase().slice(0, 4) || baseClub.shortNameEn,
+    primaryColor: custom.primaryColor,
+    secondaryColor: custom.secondaryColor,
+    shortsColor: custom.shortsColor,
+    socksColor: custom.primaryColor,
+    accentHex: custom.accentHex,
+    rating: Math.min(99, baseClub.rating + ratingBoost),
+    roster: boostedRoster,
+    bench: boostedBench,
   };
 }

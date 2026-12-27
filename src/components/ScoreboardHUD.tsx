@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeftRight,
   BookOpen,
   Camera,
   ChevronDown,
   ChevronUp,
+  CloudRain,
+  FastForward,
   Globe,
   Mic,
   MicOff,
@@ -11,14 +14,23 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Sparkles,
   Sun,
   Sunset,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
-import { getClubShort, UI_TEXT } from '../game/i18n';
-import { CameraMode, GameHudSnapshot, Language, StadiumLighting } from '../game/types';
+import { getClubName, getClubShort, getPlayerName, getRoleLabel, UI_TEXT } from '../game/i18n';
+import {
+  CameraMode,
+  GameHudSnapshot,
+  Language,
+  StadiumLighting,
+  TacticMode,
+  WeatherType,
+} from '../game/types';
 import { Joystick360 } from './Joystick360';
 
 interface ScoreboardHUDProps {
@@ -33,10 +45,15 @@ interface ScoreboardHUDProps {
   onVolumeChange: (v: number) => void;
   onCameraChange: (mode: CameraMode) => void;
   onLightingChange: (mode: StadiumLighting) => void;
+  onWeatherChange: (weather: WeatherType) => void;
+  onTacticChange: (tactic: TacticMode) => void;
+  onSubstitute: (outPlayerId: string, benchIndex: number) => void;
+  onSkipReplay: () => void;
   onTogglePause: () => void;
   onOpenRules: () => void;
   onPassOrSwitch: () => void;
   onLobOrTackle: () => void;
+  onSkillMove: () => void;
   onShootStart: () => void;
   onShootRelease: () => void;
   onSwitchPlayer: () => void;
@@ -56,10 +73,15 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
   onVolumeChange,
   onCameraChange,
   onLightingChange,
+  onWeatherChange,
+  onTacticChange,
+  onSubstitute,
+  onSkipReplay,
   onTogglePause,
   onOpenRules,
   onPassOrSwitch,
   onLobOrTackle,
+  onSkillMove,
   onShootStart,
   onShootRelease,
   onSwitchPlayer,
@@ -68,6 +90,9 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [sprinting, setSprinting] = useState(false);
+  const [subsOpen, setSubsOpen] = useState(false);
+  const [selectedOutId, setSelectedOutId] = useState<string>('');
+  const [selectedBenchIdx, setSelectedBenchIdx] = useState<number>(-1);
 
   const t = UI_TEXT[lang];
   const cameraOptions: { id: CameraMode; label: string }[] = [
@@ -75,6 +100,12 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
     { id: 'action', label: t.camAction },
     { id: 'tactical', label: t.camTactical },
     { id: 'behind', label: t.camBehind },
+  ];
+
+  const tacticOptions: { id: TacticMode; label: string }[] = [
+    { id: 'attacking', label: t.tacticAttack },
+    { id: 'balanced', label: t.tacticBalanced },
+    { id: 'defensive', label: t.tacticDefense },
   ];
 
   const halfLabel = hud.half === 1 ? t.half1 : t.half2;
@@ -95,7 +126,6 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
     hud.setPieceTeam === 'home' &&
     ['throw_in', 'corner_kick', 'goal_kick', 'free_kick', 'penalty_kick'].includes(hud.phase);
 
-  // Radial SVG ring circumference for live shot-power gauge on the Shoot button
   const powerRingRadius = 35;
   const powerRingCirc = 2 * Math.PI * powerRingRadius;
   const powerStrokeOffset = powerRingCirc * (1 - hud.shotPower);
@@ -112,14 +142,41 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
     onVirtualSprint(false);
   };
 
+  const openSubsModal = () => {
+    if (!hud.isPaused && hud.phase === 'playing') {
+      onTogglePause();
+    }
+    const outfield = hud.activeHomePlayers.filter((p) => p.role !== 'GK' && !p.sentOff);
+    const mostTired = [...outfield].sort((a, b) => a.stamina - b.stamina)[0];
+    setSelectedOutId(mostTired?.id || '');
+    const firstUnused = hud.homeBench.findIndex((b) => !b.used);
+    setSelectedBenchIdx(firstUnused);
+    setSubsOpen(true);
+  };
+
+  const closeSubsModal = () => {
+    setSubsOpen(false);
+    if (hud.isPaused) {
+      onTogglePause();
+    }
+  };
+
+  const confirmSub = () => {
+    if (selectedOutId && selectedBenchIdx >= 0) {
+      onSubstitute(selectedOutId, selectedBenchIdx);
+      closeSubsModal();
+    }
+  };
+
+  const isShootout = hud.phase === 'penalty_shootout' && hud.shootout;
+
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between select-none">
       {/* Top Broadcast Scoreboard Bar */}
       <div className="flex flex-col gap-2 px-3 pt-3 sm:px-6">
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           {/* Compact Broadcast Scorebug */}
           <div className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-white/15 bg-[#0a1220]/94 px-3 py-2 shadow-lg sm:gap-3 sm:px-3.5">
-            {/* Home Team */}
             <div className="flex items-center gap-1.5 sm:gap-2">
               <span
                 className="h-5 w-1.5 rounded-sm"
@@ -130,14 +187,12 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               </span>
             </div>
 
-            {/* Score */}
             <div className="font-scoreboard flex items-center gap-1.5 rounded bg-black/50 px-2 py-0.5 text-base font-bold tracking-wider text-white sm:px-2.5 sm:text-lg">
               <span>{hud.homeStats.goals}</span>
               <span className="text-slate-500">-</span>
               <span>{hud.awayStats.goals}</span>
             </div>
 
-            {/* Away Team */}
             <div className="flex items-center gap-1.5 sm:gap-2">
               <span className="text-xs font-bold text-white whitespace-nowrap sm:text-sm">
                 {getClubShort(hud.awayClub, lang)}
@@ -150,25 +205,79 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
 
             <span className="h-5 w-px bg-white/15" aria-hidden="true" />
 
-            {/* Clock & Half */}
             <div className="flex items-center gap-1.5 text-xs text-slate-300">
               <span className="font-scoreboard text-sm font-bold text-emerald-400">
-                {displayClock}
+                {isShootout ? 'PEN' : displayClock}
               </span>
-              <span aria-hidden="true" className="hidden text-slate-600 sm:inline">
-                ·
-              </span>
-              <span className="hidden whitespace-nowrap sm:inline">{halfLabel}</span>
+              {!isShootout && (
+                <>
+                  <span aria-hidden="true" className="hidden text-slate-600 sm:inline">
+                    ·
+                  </span>
+                  <span className="hidden whitespace-nowrap sm:inline">{halfLabel}</span>
+                </>
+              )}
             </div>
           </div>
 
-          {/* Utility Buttons: Language (AR/EN), Commentator Mic, Mute (mobile), Rules, Pause */}
-          <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+          {/* Live Tactics + Subs + Weather + Utility Controls */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* Live Tactics Switcher (hidden during shootout) */}
+            {!isShootout && (
+              <div className="hidden items-center gap-0.5 rounded-lg border border-white/15 bg-[#0a1220]/94 p-1 md:flex">
+                {tacticOptions.map((tac) => (
+                  <button
+                    key={tac.id}
+                    type="button"
+                    onClick={() => onTacticChange(tac.id)}
+                    className={`rounded px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                      hud.tactic === tac.id
+                        ? tac.id === 'attacking'
+                          ? 'bg-rose-600 text-white'
+                          : tac.id === 'defensive'
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-emerald-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {tac.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Live Substitutions Button */}
+            {!isShootout && (
+              <button
+                type="button"
+                onClick={openSubsModal}
+                className="flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1220]/94 px-2.5 text-xs font-bold text-emerald-300 transition-colors hover:bg-[#132038] whitespace-nowrap shrink-0"
+                title={t.subsBtn}
+              >
+                <ArrowLeftRight className="h-4 w-4" />
+                <span className="hidden sm:inline">{t.subsBtn}</span>
+                <span className="font-scoreboard text-white">({hud.subsRemaining})</span>
+              </button>
+            )}
+
+            {/* Quick Weather Toggle (Rain / Clear) */}
+            <button
+              type="button"
+              onClick={() => onWeatherChange(hud.weather === 'rain' ? 'clear' : 'rain')}
+              className={`flex h-10 w-10 items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                hud.weather === 'rain'
+                  ? 'border-sky-400/50 bg-sky-950/90 text-sky-300'
+                  : 'border-white/15 bg-[#0a1220]/94 text-slate-300 hover:bg-[#132038]'
+              }`}
+              title={hud.weather === 'rain' ? t.weatherRain : t.weatherClear}
+            >
+              <CloudRain className="h-4 w-4" />
+            </button>
+
             <button
               type="button"
               onClick={onToggleLanguage}
               className="flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1220]/94 px-2.5 text-xs font-bold text-slate-100 transition-colors hover:bg-[#132038] whitespace-nowrap shrink-0"
-              title={lang === 'ar' ? 'Switch to English' : 'التبديل إلى العربية'}
             >
               <Globe className="h-4 w-4 text-sky-400" />
               <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
@@ -185,51 +294,36 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               ) : (
                 <MicOff className="h-4 w-4 text-rose-400" />
               )}
-              <span className="hidden md:inline">{t.commentatorShort}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleMute}
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/15 bg-[#0a1220]/94 text-slate-200 transition-colors hover:bg-[#132038] sm:hidden"
-              title={muted ? t.soundFans : t.muted}
-            >
-              {muted ? (
-                <VolumeX className="h-4 w-4 text-rose-400" />
-              ) : (
-                <Volume2 className="h-4 w-4 text-emerald-400" />
-              )}
+              <span className="hidden lg:inline">{t.commentatorShort}</span>
             </button>
 
             <button
               type="button"
               onClick={onOpenRules}
-              className="flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1220]/94 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-[#132038] whitespace-nowrap shrink-0"
-              title={t.rulesBtn}
+              className="hidden h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1220]/94 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-[#132038] whitespace-nowrap shrink-0 sm:flex"
             >
               <BookOpen className="h-4 w-4 text-amber-400" />
-              <span className="hidden sm:inline">{t.rulesBtn}</span>
+              <span className="hidden xl:inline">{t.rulesBtn}</span>
             </button>
 
             <button
               type="button"
               onClick={onTogglePause}
               className="flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1220]/94 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-[#132038] whitespace-nowrap shrink-0"
-              title={hud.isPaused ? t.resumeBtn : t.pauseBtn}
             >
               {hud.isPaused ? (
                 <Play className="h-4 w-4 text-emerald-400" />
               ) : (
                 <Pause className="h-4 w-4 text-slate-200" />
               )}
-              <span className="hidden sm:inline">
+              <span className="hidden md:inline">
                 {hud.isPaused ? t.resumeBtn : t.pauseBtn}
               </span>
             </button>
           </div>
         </div>
 
-        {/* Live Bilingual Commentator Broadcast Caption Ticker */}
+        {/* Live Bilingual Commentator Caption Ticker */}
         {commentatorEnabled && hud.commentaryText && (
           <div className="pointer-events-none flex justify-center">
             <div className="flex max-w-2xl items-center gap-2 rounded-md border border-white/12 bg-[#09111f]/90 px-3.5 py-1.5 text-xs font-semibold text-slate-100 shadow-lg">
@@ -240,12 +334,95 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
         )}
       </div>
 
-      {/* Transient Rule / Goal / Set-Piece Broadcast Banner */}
-      {hud.bannerTitle && (
-        <div className="pointer-events-none mx-auto mt-1 flex flex-col items-center px-4 text-center">
-          <div
-            className={`rounded-lg border px-5 py-2 shadow-2xl transition-opacity duration-200 ${bannerColors}`}
+      {/* Slow-Motion Goal Replay Top Banner & Skip Button */}
+      {hud.isReplay && (
+        <div className="pointer-events-auto mx-auto mt-2 flex items-center gap-3 rounded-lg border border-amber-400/50 bg-[#0b1322]/95 px-4 py-2 shadow-2xl">
+          <span className="text-xs font-extrabold tracking-wide text-amber-400 sm:text-sm">
+            {t.replayBadge} · 0.4x
+          </span>
+          <button
+            type="button"
+            onClick={onSkipReplay}
+            className="flex items-center gap-1.5 rounded-md bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20"
           >
+            <FastForward className="h-3.5 w-3.5" />
+            <span>{t.skipReplay}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Interactive Penalty Shootout Scoreboard */}
+      {isShootout && hud.shootout && (
+        <div className="pointer-events-none mx-auto mt-2 w-full max-w-md px-3">
+          <div className="rounded-xl border border-amber-400/40 bg-[#0a1220]/94 p-3 shadow-2xl">
+            <div className="flex items-center justify-between text-xs font-extrabold text-amber-400">
+              <span>{t.shootoutTitle}</span>
+              <span className="font-scoreboard text-base text-white">
+                {hud.shootout.homeScore} - {hud.shootout.awayScore}
+              </span>
+            </div>
+
+            <div className="mt-2 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-white">{getClubName(hud.homeClub, lang)}</span>
+                <div className="flex items-center gap-1">
+                  {Array.from({ length: Math.max(5, hud.shootout.homeHistory.length) }).map(
+                    (_, i) => {
+                      const r = hud.shootout?.homeHistory[i];
+                      return (
+                        <span
+                          key={i}
+                          className={`h-3.5 w-3.5 rounded-full border ${
+                            r === 'goal'
+                              ? 'border-emerald-300 bg-emerald-500'
+                              : r === 'miss'
+                                ? 'border-rose-300 bg-rose-600'
+                                : 'border-white/25 bg-white/5'
+                          }`}
+                        />
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-300">{getClubName(hud.awayClub, lang)}</span>
+                <div className="flex items-center gap-1">
+                  {Array.from({ length: Math.max(5, hud.shootout.awayHistory.length) }).map(
+                    (_, i) => {
+                      const r = hud.shootout?.awayHistory[i];
+                      return (
+                        <span
+                          key={i}
+                          className={`h-3.5 w-3.5 rounded-full border ${
+                            r === 'goal'
+                              ? 'border-emerald-300 bg-emerald-500'
+                              : r === 'miss'
+                                ? 'border-rose-300 bg-rose-600'
+                                : 'border-white/25 bg-white/5'
+                          }`}
+                        />
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {!hud.shootout.finished && (
+              <div className="mt-2 rounded bg-black/50 px-2.5 py-1 text-center text-[11px] font-bold text-emerald-300">
+                {hud.shootout.turn === 'home' ? t.shootoutYourKick : t.shootoutYourSave}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Transient Rule / Goal / Set-Piece Broadcast Banner */}
+      {hud.bannerTitle && !hud.isReplay && (
+        <div className="pointer-events-none mx-auto mt-1 flex flex-col items-center px-4 text-center">
+          <div className={`rounded-lg border px-5 py-2 shadow-2xl ${bannerColors}`}>
             <div className="text-lg font-extrabold tracking-tight sm:text-2xl">
               {hud.bannerTitle}
             </div>
@@ -265,12 +442,130 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
 
       <div className="flex-1" />
 
-      {/* Universal 360° Gamepad Controls + Collapsible Center Utility Dock (Mobile, Tablet & Desktop Web) */}
+      {/* Live Substitutions Modal */}
+      {subsOpen && (
+        <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
+          <div className="max-h-[88vh] w-full max-w-xl overflow-y-auto rounded-xl border border-white/15 bg-[#0c1424] p-5 text-slate-100 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-lg font-extrabold text-white">{t.subsModalTitle}</h3>
+                <p className="text-xs text-emerald-400">
+                  {t.subsRemainingLabel}: {hud.subsRemaining} / 3
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeSubsModal}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-slate-200 hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {hud.subsRemaining <= 0 ? (
+              <div className="py-8 text-center text-sm text-slate-400">{t.subsNoneLeft}</div>
+            ) : (
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <div>
+                  <div className="mb-2 text-xs font-bold text-rose-300">{t.subsOutLabel}</div>
+                  <div className="space-y-1.5">
+                    {hud.activeHomePlayers
+                      .filter((p) => p.role !== 'GK' && !p.sentOff)
+                      .map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setSelectedOutId(p.id)}
+                          className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-xs transition-colors ${
+                            selectedOutId === p.id
+                              ? 'border-rose-400 bg-rose-950/50 text-white'
+                              : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="font-scoreboard font-bold text-amber-400">
+                              #{p.number}
+                            </span>
+                            <span className="font-semibold">{getPlayerName(p, lang)}</span>
+                          </div>
+                          <span
+                            className={`font-scoreboard font-bold ${
+                              p.stamina > 50
+                                ? 'text-emerald-400'
+                                : p.stamina > 25
+                                  ? 'text-amber-400'
+                                  : 'text-rose-400'
+                            }`}
+                          >
+                            {p.stamina}%
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 text-xs font-bold text-emerald-300">{t.subsInLabel}</div>
+                  <div className="space-y-1.5">
+                    {hud.homeBench.map((b, idx) => (
+                      <button
+                        key={`${b.number}-${idx}`}
+                        type="button"
+                        disabled={b.used}
+                        onClick={() => setSelectedBenchIdx(idx)}
+                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-xs transition-colors ${
+                          b.used
+                            ? 'cursor-not-allowed border-white/5 bg-black/30 opacity-40'
+                            : selectedBenchIdx === idx
+                              ? 'border-emerald-400 bg-emerald-950/50 text-white'
+                              : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="font-scoreboard font-bold text-emerald-400">
+                            #{b.number}
+                          </span>
+                          <span className="font-semibold">{getPlayerName(b, lang)}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-400">
+                          {getRoleLabel(b.role, lang)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeSubsModal}
+                className="rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/10"
+              >
+                {t.resumeBtn}
+              </button>
+              {hud.subsRemaining > 0 && (
+                <button
+                  type="button"
+                  disabled={!selectedOutId || selectedBenchIdx < 0}
+                  onClick={confirmSub}
+                  className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-40"
+                >
+                  {t.subsConfirm}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Universal 360° Gamepad Controls + Collapsible Center Utility Dock */}
       <div
         dir="ltr"
         className="relative flex w-full items-end justify-between px-4 pb-4 sm:px-7 sm:pb-6"
       >
-        {/* LEFT ZONE: Full 360° Analog Virtual Joystick (All Devices) */}
+        {/* LEFT ZONE: Full 360° Analog Virtual Joystick */}
         <div className="pointer-events-auto flex flex-col items-center gap-2">
           <Joystick360 onChange={onVirtualMove} size={136} />
         </div>
@@ -347,9 +642,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
                     );
                   }
                   const color =
-                    dot.team === 'home'
-                      ? hud.homeClub.accentHex
-                      : hud.awayClub.accentHex;
+                    dot.team === 'home' ? hud.homeClub.accentHex : hud.awayClub.accentHex;
                   return (
                     <span
                       key={dot.id}
@@ -454,10 +747,10 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
           )}
         </div>
 
-        {/* RIGHT ZONE: Pro Football Circular Action Buttons (SHOOT · PASS · LOB/TACKLE · SPRINT · SWITCH) */}
+        {/* RIGHT ZONE: Pro Football Circular Action Buttons (SHOOT · PASS · SKILL · LOB/TACKLE · SPRINT · SWITCH) */}
         <div
           style={{ touchAction: 'none' }}
-          className="pointer-events-auto relative h-[156px] w-[192px] sm:h-[168px] sm:w-[214px]"
+          className="pointer-events-auto relative h-[170px] w-[212px] sm:h-[182px] sm:w-[230px]"
         >
           {/* Switch Player */}
           <button
@@ -466,11 +759,26 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               e.preventDefault();
               onSwitchPlayer();
             }}
-            className="absolute left-0 top-1 flex h-12 w-12 flex-col items-center justify-center rounded-full border-2 border-slate-300/35 bg-[#121d33]/88 text-slate-100 shadow-lg transition-transform active:scale-95 hover:bg-[#1c2d4d]"
+            className="absolute left-0 top-3 flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-slate-300/35 bg-[#121d33]/90 text-slate-100 shadow-lg transition-transform active:scale-95 hover:bg-[#1c2d4d]"
             title={t.btnSwitch}
           >
             <RefreshCw className="h-3.5 w-3.5 text-slate-300" />
-            <span className="text-[10px] font-bold leading-tight">{t.btnSwitch}</span>
+            <span className="text-[9px] font-bold leading-tight">{t.btnSwitch}</span>
+          </button>
+
+          {/* 360° Skill Move / Roulette Button */}
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onSkillMove();
+            }}
+            style={{ opacity: hud.skillCooldown > 0.05 ? 0.48 : 1 }}
+            className="absolute left-[54px] top-0 flex h-13 w-13 flex-col items-center justify-center rounded-full border-2 border-fuchsia-300/75 bg-fuchsia-700/90 text-white shadow-lg transition-transform active:scale-95 hover:bg-fuchsia-600"
+            title={t.btnSkill}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span className="text-[10px] font-extrabold leading-tight">{t.btnSkill}</span>
           </button>
 
           {/* Sprint */}
@@ -480,14 +788,14 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
             onPointerUp={handleSprintUp}
             onPointerCancel={handleSprintUp}
             onPointerLeave={handleSprintUp}
-            className={`absolute right-1 top-0 flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 shadow-lg transition-transform active:scale-95 ${
+            className={`absolute right-1 top-1 flex h-13 w-13 flex-col items-center justify-center rounded-full border-2 shadow-lg transition-transform active:scale-95 ${
               sprinting
                 ? 'border-amber-300 bg-amber-500 text-slate-950'
-                : 'border-amber-400/55 bg-[#291b06]/88 text-amber-200 hover:bg-[#3b2708]'
+                : 'border-amber-400/55 bg-[#291b06]/90 text-amber-200 hover:bg-[#3b2708]'
             }`}
           >
             <Zap className="h-4 w-4" />
-            <span className="text-[11px] font-extrabold leading-tight">{t.btnSprint}</span>
+            <span className="text-[10px] font-extrabold leading-tight">{t.btnSprint}</span>
           </button>
 
           {/* Cross / Slide Tackle */}
@@ -497,9 +805,9 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               e.preventDefault();
               onLobOrTackle();
             }}
-            className="absolute bottom-[58px] left-[36px] flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 border-violet-300/55 bg-[#221642]/88 text-violet-100 shadow-lg transition-transform active:scale-95 hover:bg-[#31205e] sm:left-[44px]"
+            className="absolute bottom-[64px] left-[20px] flex h-13 w-13 flex-col items-center justify-center rounded-full border-2 border-violet-300/55 bg-[#221642]/90 text-violet-100 shadow-lg transition-transform active:scale-95 hover:bg-[#31205e]"
           >
-            <span className="text-xs font-extrabold leading-tight">{t.btnLob}</span>
+            <span className="text-[11px] font-extrabold leading-tight">{t.btnLob}</span>
             <span className="text-[9px] font-semibold text-violet-300 leading-tight">
               {t.btnTackle}
             </span>
@@ -512,7 +820,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               e.preventDefault();
               onPassOrSwitch();
             }}
-            className="absolute bottom-0 left-[22px] flex h-[68px] w-[68px] flex-col items-center justify-center rounded-full border-2 border-sky-300/80 bg-sky-600/92 text-white shadow-2xl transition-transform active:scale-92 hover:bg-sky-500 sm:h-[72px] sm:w-[72px]"
+            className="absolute bottom-0 left-[44px] flex h-[68px] w-[68px] flex-col items-center justify-center rounded-full border-2 border-sky-300/85 bg-sky-600/94 text-white shadow-2xl transition-transform active:scale-92 hover:bg-sky-500 sm:h-[72px] sm:w-[72px]"
           >
             <span className="text-sm font-extrabold tracking-tight sm:text-base">{t.btnPass}</span>
           </button>

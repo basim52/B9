@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { MatchOverlay } from './components/MatchOverlay';
 import { ScoreboardHUD } from './components/ScoreboardHUD';
-import { FootballEngine } from './game/engine';
+import { signInWithGoogle, signOutUser, subscribeToAuth } from './firebase';
+import {
+  fetchGlobalLeaderboard,
+  loadCloudCareerProfile,
+  syncCareerToCloud,
+} from './game/cloudSync';
+import { FootballEngine, MatchStartOptions } from './game/engine';
 import { getClubName } from './game/i18n';
 import {
+  advanceTournamentAfterPlayerMatch,
   loadCareerProfile,
   recordCompletedMatch,
   saveCareerProfile,
@@ -17,7 +26,11 @@ import {
   DifficultyLevel,
   GameHudSnapshot,
   Language,
+  LeaderboardEntry,
   StadiumLighting,
+  StadiumTheme,
+  TacticMode,
+  WeatherType,
 } from './game/types';
 
 const INITIAL_HUD: GameHudSnapshot = {
@@ -35,6 +48,16 @@ const INITIAL_HUD: GameHudSnapshot = {
   controlledPlayerNumber: 9,
   controlledPlayerStamina: 100,
   shotPower: 0,
+  skillCooldown: 0,
+  tactic: 'balanced',
+  weather: 'clear',
+  stadiumTheme: 'european',
+  isReplay: false,
+  isKnockout: false,
+  subsRemaining: 3,
+  activeHomePlayers: [],
+  homeBench: [],
+  shootout: null,
   bannerTitle: null,
   bannerSubtitle: null,
   bannerAccent: 'emerald',
@@ -47,7 +70,7 @@ const INITIAL_HUD: GameHudSnapshot = {
   crowdExcitement: 0.2,
 };
 
-export default function App() {
+function ChampionsPitchApp() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FootballEngine | null>(null);
 
@@ -62,20 +85,102 @@ export default function App() {
   const [hud, setHud] = useState<GameHudSnapshot>(() => ({
     ...INITIAL_HUD,
     language: profile.language || 'ar',
+    weather: profile.preferredWeather || 'clear',
+    stadiumTheme: profile.preferredStadium || 'european',
   }));
 
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(0.72);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [lastCoinsEarned, setLastCoinsEarned] = useState<number | null>(null);
 
-  // Keep HTML lang & dir synced with active language (RTL for Arabic, LTR for English)
+  // Firebase Auth + Cloud Save + Global Leaderboard State
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudSynced, setCloudSynced] = useState(false);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+
+  const refreshLeaderboard = useCallback(async () => {
+    try {
+      const rows = await fetchGlobalLeaderboard();
+      setLeaderboard(rows);
+    } catch {
+      // Logged via handleFirestoreError
+    }
+  }, []);
+
+  const pushProfileToCloud = useCallback(
+    async (next: CareerProfile) => {
+      if (!authUser) return;
+      setCloudSyncing(true);
+      try {
+        await syncCareerToCloud(next);
+        setCloudSynced(true);
+        await refreshLeaderboard();
+      } catch {
+        // Logged via handleFirestoreError
+      } finally {
+        setCloudSyncing(false);
+      }
+    },
+    [authUser, refreshLeaderboard],
+  );
+
+  // Subscribe to Firebase Auth changes and auto-hydrate cloud career profile
+  useEffect(() => {
+    const unsub = subscribeToAuth(async (user) => {
+      setAuthUser(user);
+      if (user) {
+        setCloudSyncing(true);
+        try {
+          const cloudProfile = await loadCloudCareerProfile(user.uid, profileRef.current);
+          if (cloudProfile) {
+            // Merge keeping whichever has more progress
+            const merged: CareerProfile =
+              cloudProfile.matchesPlayed >= profileRef.current.matchesPlayed
+                ? cloudProfile
+                : {
+                    ...profileRef.current,
+                    coins: Math.max(profileRef.current.coins, cloudProfile.coins),
+                  };
+            setProfile(merged);
+            saveCareerProfile(merged);
+            setLang(merged.language);
+            await syncCareerToCloud(merged);
+          } else {
+            const namedProfile: CareerProfile = {
+              ...profileRef.current,
+              managerName:
+                profileRef.current.managerName === 'المدرب البطل' && user.displayName
+                  ? user.displayName.slice(0, 28)
+                  : profileRef.current.managerName,
+            };
+            setProfile(namedProfile);
+            saveCareerProfile(namedProfile);
+            await syncCareerToCloud(namedProfile);
+          }
+          setCloudSynced(true);
+        } catch {
+          // Handled safely
+        } finally {
+          setCloudSyncing(false);
+        }
+      } else {
+        setCloudSynced(false);
+      }
+      void refreshLeaderboard();
+    });
+    return unsub;
+  }, [refreshLeaderboard]);
+
+  // Keep HTML lang & dir synced with active language
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
     engineRef.current?.setLanguage(lang);
   }, [lang]);
 
-  // Initialize Three.js WebGL Football Engine once inside dedicated isolated container ref
+  // Initialize Three.js WebGL Football Engine inside isolated container ref
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
@@ -85,22 +190,49 @@ export default function App() {
       (snapshot) => {
         setHud(snapshot);
       },
-      (homeClub, awayClub, homeStats, awayStats, difficulty) => {
-        const curLang = profileRef.current.language || 'ar';
-        const updated = recordCompletedMatch(
-          profileRef.current,
+      (homeClub, awayClub, homeStats, awayStats, difficulty, penHome, penAway, isKnockout) => {
+        const curProfile = profileRef.current;
+        const curLang = curProfile.language || 'ar';
+
+        let updatedTournament = curProfile.tournament;
+        let wonCup = false;
+        if (isKnockout && curProfile.tournament?.active) {
+          const res = advanceTournamentAfterPlayerMatch(
+            curProfile.tournament,
+            homeStats.goals,
+            awayStats.goals,
+            penHome,
+            penAway,
+          );
+          updatedTournament = res.nextTournament;
+          wonCup = res.wonCup;
+        }
+
+        const { nextProfile, coinsEarned } = recordCompletedMatch(
+          { ...curProfile, tournament: updatedTournament },
           getClubName(homeClub, curLang),
           getClubName(awayClub, curLang),
           homeStats.goals,
           awayStats.goals,
           difficulty,
+          penHome,
+          penAway,
+          wonCup,
         );
-        setProfile(updated);
+
+        setLastCoinsEarned(coinsEarned);
+        setProfile(nextProfile);
+        void syncCareerToCloud(nextProfile)
+          .then(() => fetchGlobalLeaderboard())
+          .then((rows) => setLeaderboard(rows))
+          .catch(() => {});
       },
     );
 
     engine.setLanguage(profileRef.current.language || 'ar');
     engine.commentator.setEnabled(profileRef.current.commentatorEnabled ?? true);
+    engine.setWeather(profileRef.current.preferredWeather || 'clear');
+    engine.setStadiumTheme(profileRef.current.preferredStadium || 'european');
     engineRef.current = engine;
 
     return () => {
@@ -109,10 +241,14 @@ export default function App() {
     };
   }, []);
 
-  const handleUpdateProfile = useCallback((next: CareerProfile) => {
-    setProfile(next);
-    saveCareerProfile(next);
-  }, []);
+  const handleUpdateProfile = useCallback(
+    (next: CareerProfile) => {
+      setProfile(next);
+      saveCareerProfile(next);
+      void pushProfileToCloud(next);
+    },
+    [pushProfileToCloud],
+  );
 
   const handleToggleLanguage = useCallback(() => {
     setLang((prev) => {
@@ -141,8 +277,24 @@ export default function App() {
       away: ClubKit,
       difficulty: DifficultyLevel,
       halfMinutes: 2 | 3 | 5,
+      opts?: MatchStartOptions,
     ) => {
-      engineRef.current?.startNewMatch(home, away, difficulty, halfMinutes);
+      setLastCoinsEarned(null);
+      engineRef.current?.startNewMatch(home, away, difficulty, halfMinutes, opts);
+    },
+    [],
+  );
+
+  const handleStartStandaloneShootout = useCallback(
+    (
+      home: ClubKit,
+      away: ClubKit,
+      difficulty: DifficultyLevel,
+      weather: WeatherType,
+      stadiumTheme: StadiumTheme,
+    ) => {
+      setLastCoinsEarned(null);
+      engineRef.current?.startStandaloneShootout(home, away, difficulty, weather, stadiumTheme);
     },
     [],
   );
@@ -179,37 +331,52 @@ export default function App() {
     engineRef.current?.setLighting(mode);
   }, []);
 
-  const handleTogglePause = useCallback(() => {
-    engineRef.current?.togglePause();
+  const handleWeatherChange = useCallback((weather: WeatherType) => {
+    engineRef.current?.setWeather(weather);
+    const updated: CareerProfile = { ...profileRef.current, preferredWeather: weather };
+    setProfile(updated);
+    saveCareerProfile(updated);
   }, []);
 
-  const handleStartSecondHalf = useCallback(() => {
-    engineRef.current?.startSecondHalf();
+  const handleStadiumThemeChange = useCallback((theme: StadiumTheme) => {
+    engineRef.current?.setStadiumTheme(theme);
+    const updated: CareerProfile = { ...profileRef.current, preferredStadium: theme };
+    setProfile(updated);
+    saveCareerProfile(updated);
   }, []);
 
-  const handleReturnToMenu = useCallback(() => {
-    setShowRulesModal(false);
-    engineRef.current?.returnToMenu();
+  const handleTacticChange = useCallback((tactic: TacticMode) => {
+    engineRef.current?.setTactic(tactic);
   }, []);
 
-  const handleVirtualMove = useCallback((x: number, z: number) => {
-    engineRef.current?.setVirtualInput({ moveX: x, moveZ: z });
+  const handleSubstitute = useCallback((outPlayerId: string, benchIndex: number) => {
+    engineRef.current?.substitutePlayer(outPlayerId, benchIndex);
   }, []);
 
-  const handleVirtualSprint = useCallback((sprint: boolean) => {
-    engineRef.current?.setVirtualInput({ sprint });
+  const handleSignInGoogle = useCallback(async () => {
+    try {
+      await signInWithGoogle();
+    } catch {
+      // Popup dismissed or blocked
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOutUser();
+    } catch {
+      // Ignore
+    }
   }, []);
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#070b14]">
-      {/* Dedicated isolated WebGL canvas container (never re-created on React UI updates) */}
       <div
         ref={canvasMountRef}
         className="h-full w-full"
         aria-label={lang === 'ar' ? 'ملعب كرة القدم ثلاثي الأبعاد' : '3D Football Stadium'}
       />
 
-      {/* Live Match Broadcast HUD (visible whenever a match is active) */}
       {hud.phase !== 'menu' && (
         <ScoreboardHUD
           hud={hud}
@@ -223,7 +390,11 @@ export default function App() {
           onVolumeChange={handleVolumeChange}
           onCameraChange={handleCameraChange}
           onLightingChange={handleLightingChange}
-          onTogglePause={handleTogglePause}
+          onWeatherChange={handleWeatherChange}
+          onTacticChange={handleTacticChange}
+          onSubstitute={handleSubstitute}
+          onSkipReplay={() => engineRef.current?.skipReplay()}
+          onTogglePause={() => engineRef.current?.togglePause()}
           onOpenRules={() => {
             if (!hud.isPaused && hud.phase === 'playing') {
               engineRef.current?.togglePause();
@@ -232,19 +403,24 @@ export default function App() {
           }}
           onPassOrSwitch={() => engineRef.current?.triggerPassOrSwitch()}
           onLobOrTackle={() => engineRef.current?.triggerLobOrTackle()}
+          onSkillMove={() => engineRef.current?.triggerSkillMove()}
           onShootStart={() => engineRef.current?.triggerShootStart()}
           onShootRelease={() => engineRef.current?.triggerShootRelease()}
           onSwitchPlayer={() => engineRef.current?.switchControlledPlayer()}
-          onVirtualMove={handleVirtualMove}
-          onVirtualSprint={handleVirtualSprint}
+          onVirtualMove={(x, z) => engineRef.current?.setVirtualInput({ moveX: x, moveZ: z })}
+          onVirtualSprint={(sprint) => engineRef.current?.setVirtualInput({ sprint })}
         />
       )}
 
-      {/* Pre-Match Lobby, Club Profile, Rules Guide, Pause, Half-Time & Full-Time Overlays */}
       <MatchOverlay
         hud={hud}
         lang={lang}
         profile={profile}
+        authUser={authUser}
+        cloudSyncing={cloudSyncing}
+        cloudSynced={cloudSynced}
+        leaderboard={leaderboard}
+        lastCoinsEarned={lastCoinsEarned}
         showRulesModal={showRulesModal}
         muted={muted}
         commentatorEnabled={commentatorEnabled}
@@ -256,12 +432,30 @@ export default function App() {
         }}
         onToggleMute={handleToggleMute}
         onStartMatch={handleStartMatch}
+        onStartStandaloneShootout={handleStartStandaloneShootout}
+        onStartKnockoutShootout={() => engineRef.current?.startPenaltyShootout()}
         onUpdateProfile={handleUpdateProfile}
         onLightingChange={handleLightingChange}
-        onStartSecondHalf={handleStartSecondHalf}
-        onResumePause={handleTogglePause}
-        onReturnToMenu={handleReturnToMenu}
+        onWeatherChange={handleWeatherChange}
+        onStadiumThemeChange={handleStadiumThemeChange}
+        onSignInGoogle={handleSignInGoogle}
+        onSignOut={handleSignOut}
+        onRefreshLeaderboard={refreshLeaderboard}
+        onStartSecondHalf={() => engineRef.current?.startSecondHalf()}
+        onResumePause={() => engineRef.current?.togglePause()}
+        onReturnToMenu={() => {
+          setShowRulesModal(false);
+          engineRef.current?.returnToMenu();
+        }}
       />
     </main>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <ChampionsPitchApp />
+    </ErrorBoundary>
   );
 }

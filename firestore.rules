@@ -1,0 +1,148 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isNonNegInt(val, maxVal) {
+      return val is int && val >= 0 && val <= maxVal;
+    }
+
+    function isValidHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidUserCareer(data, userId) {
+      let allowedKeys = [
+        'uid',
+        'managerName',
+        'language',
+        'selectedClubId',
+        'preferredHalfMinutes',
+        'difficulty',
+        'matchesPlayed',
+        'wins',
+        'draws',
+        'losses',
+        'goalsFor',
+        'goalsAgainst',
+        'cleanSheets',
+        'trophies',
+        'coins',
+        'speedLevel',
+        'shootingLevel',
+        'passingLevel',
+        'customClubJson',
+        'historyJson',
+        'updatedAt'
+      ];
+      return data.keys().hasAll([
+          'uid',
+          'managerName',
+          'matchesPlayed',
+          'wins',
+          'trophies',
+          'coins',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly(allowedKeys)
+        && data.uid == userId
+        && data.managerName is string && data.managerName.size() >= 1 && data.managerName.size() <= 40
+        && (!('language' in data) || data.language in ['ar', 'en'])
+        && (!('selectedClubId' in data) || (data.selectedClubId is string && data.selectedClubId.size() >= 1 && data.selectedClubId.size() <= 40))
+        && (!('preferredHalfMinutes' in data) || data.preferredHalfMinutes in [2, 3, 5])
+        && (!('difficulty' in data) || data.difficulty in ['easy', 'medium', 'hard'])
+        && isNonNegInt(data.matchesPlayed, 100000)
+        && isNonNegInt(data.wins, 100000)
+        && (!('draws' in data) || isNonNegInt(data.draws, 100000))
+        && (!('losses' in data) || isNonNegInt(data.losses, 100000))
+        && (!('goalsFor' in data) || isNonNegInt(data.goalsFor, 500000))
+        && (!('goalsAgainst' in data) || isNonNegInt(data.goalsAgainst, 500000))
+        && (!('cleanSheets' in data) || isNonNegInt(data.cleanSheets, 100000))
+        && isNonNegInt(data.trophies, 10000)
+        && isNonNegInt(data.coins, 10000000)
+        && (!('speedLevel' in data) || isNonNegInt(data.speedLevel, 5))
+        && (!('shootingLevel' in data) || isNonNegInt(data.shootingLevel, 5))
+        && (!('passingLevel' in data) || isNonNegInt(data.passingLevel, 5))
+        && (!('customClubJson' in data) || (data.customClubJson is string && data.customClubJson.size() <= 2000))
+        && (!('historyJson' in data) || (data.historyJson is string && data.historyJson.size() <= 8000))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      let allowedKeys = [
+        'uid',
+        'managerName',
+        'clubName',
+        'clubColor',
+        'matchesPlayed',
+        'wins',
+        'trophies',
+        'goalsFor',
+        'points',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(allowedKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.uid == userId
+        && data.managerName is string && data.managerName.size() >= 1 && data.managerName.size() <= 40
+        && data.clubName is string && data.clubName.size() >= 1 && data.clubName.size() <= 40
+        && isValidHexColor(data.clubColor)
+        && isNonNegInt(data.matchesPlayed, 100000)
+        && isNonNegInt(data.wins, 100000)
+        && isNonNegInt(data.trophies, 10000)
+        && isNonNegInt(data.goalsFor, 500000)
+        && isNonNegInt(data.points, 5000000)
+        && data.updatedAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isOwner(userId)
+        && isValidUserCareer(request.resource.data, userId);
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isOwner(userId)
+        && request.resource.data.uid == resource.data.uid
+        && isValidUserCareer(request.resource.data, userId);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if request.query.limit != null && request.query.limit <= 50;
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isOwner(userId)
+        && isValidLeaderboardEntry(request.resource.data, userId);
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isOwner(userId)
+        && request.resource.data.uid == resource.data.uid
+        && isValidLeaderboardEntry(request.resource.data, userId);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

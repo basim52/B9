@@ -2,18 +2,28 @@ import React, { useState } from 'react';
 import {
   Award,
   BookOpen,
+  Cloud,
+  CloudRain,
+  Coins,
   Globe,
+  LogIn,
+  LogOut,
   Mic,
   MicOff,
+  Palette,
   Play,
+  RefreshCw,
   RotateCcw,
   Shield,
+  Target,
   Trophy,
+  TrendingUp,
   User,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   getClubCity,
   getClubName,
@@ -22,19 +32,35 @@ import {
   UI_TEXT,
 } from '../game/i18n';
 import {
+  createTournamentBracket,
+  getNextTournamentOpponentId,
+} from '../game/storage';
+import {
+  buildEffectiveHomeClub,
   CareerProfile,
   ClubKit,
   CLUBS,
+  CustomClubConfig,
   DifficultyLevel,
   GameHudSnapshot,
   Language,
+  LeaderboardEntry,
   StadiumLighting,
+  StadiumTheme,
+  TournamentMatchSlot,
+  UPGRADE_COSTS,
+  WeatherType,
 } from '../game/types';
 
 interface MatchOverlayProps {
   hud: GameHudSnapshot;
   lang: Language;
   profile: CareerProfile;
+  authUser: FirebaseUser | null;
+  cloudSyncing: boolean;
+  cloudSynced: boolean;
+  leaderboard: LeaderboardEntry[];
+  lastCoinsEarned: number | null;
   showRulesModal: boolean;
   muted: boolean;
   commentatorEnabled: boolean;
@@ -47,18 +73,48 @@ interface MatchOverlayProps {
     away: ClubKit,
     difficulty: DifficultyLevel,
     halfMinutes: 2 | 3 | 5,
+    opts?: { isKnockout?: boolean; weather?: WeatherType; stadiumTheme?: StadiumTheme },
   ) => void;
+  onStartStandaloneShootout: (
+    home: ClubKit,
+    away: ClubKit,
+    difficulty: DifficultyLevel,
+    weather: WeatherType,
+    stadiumTheme: StadiumTheme,
+  ) => void;
+  onStartKnockoutShootout: () => void;
   onUpdateProfile: (next: CareerProfile) => void;
   onLightingChange: (mode: StadiumLighting) => void;
+  onWeatherChange: (weather: WeatherType) => void;
+  onStadiumThemeChange: (theme: StadiumTheme) => void;
+  onSignInGoogle: () => void;
+  onSignOut: () => void;
+  onRefreshLeaderboard: () => void;
   onStartSecondHalf: () => void;
   onResumePause: () => void;
   onReturnToMenu: () => void;
 }
 
+const KIT_COLORS = [
+  '#1d4ed8',
+  '#dc2626',
+  '#059669',
+  '#d97706',
+  '#7c3aed',
+  '#0284c7',
+  '#111827',
+  '#f8fafc',
+];
+
 export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   hud,
   lang,
   profile,
+  authUser,
+  cloudSyncing,
+  cloudSynced,
+  leaderboard,
+  lastCoinsEarned,
   showRulesModal,
   muted,
   commentatorEnabled,
@@ -67,14 +123,23 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   onCloseRules,
   onToggleMute,
   onStartMatch,
+  onStartStandaloneShootout,
+  onStartKnockoutShootout,
   onUpdateProfile,
   onLightingChange,
+  onWeatherChange,
+  onStadiumThemeChange,
+  onSignInGoogle,
+  onSignOut,
+  onRefreshLeaderboard,
   onStartSecondHalf,
   onResumePause,
   onReturnToMenu,
 }) => {
   const t = UI_TEXT[lang];
-  const [activeTab, setActiveTab] = useState<'match' | 'profile' | 'rules'>('match');
+  const [activeTab, setActiveTab] = useState<
+    'match' | 'tournament' | 'upgrades' | 'leaderboard' | 'rules'
+  >('match');
   const [homeClubId, setHomeClubId] = useState<string>(profile.selectedClubId || CLUBS[0].id);
   const [awayClubId, setAwayClubId] = useState<string>(
     CLUBS.find((c) => c.id !== (profile.selectedClubId || CLUBS[0].id))?.id || CLUBS[2].id,
@@ -82,33 +147,141 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   const [difficulty, setDifficulty] = useState<DifficultyLevel>(profile.difficulty);
   const [halfMinutes, setHalfMinutes] = useState<2 | 3 | 5>(profile.preferredHalfMinutes);
   const [managerInput, setManagerInput] = useState<string>(profile.managerName);
+  const [customDraft, setCustomDraft] = useState<CustomClubConfig>(profile.customClub);
 
-  const selectedHome = CLUBS.find((c) => c.id === homeClubId) || CLUBS[0];
+  const baseHome = CLUBS.find((c) => c.id === homeClubId) || CLUBS[0];
+  const selectedHome = buildEffectiveHomeClub(baseHome, profile.customClub, profile.upgrades);
   const selectedAway = CLUBS.find((c) => c.id === awayClubId) || CLUBS[2];
 
   const handleLaunchMatch = () => {
     const updated: CareerProfile = {
       ...profile,
       managerName: managerInput.trim() || profile.managerName,
-      selectedClubId: selectedHome.id,
+      selectedClubId: baseHome.id,
       difficulty,
       preferredHalfMinutes: halfMinutes,
+      preferredWeather: hud.weather,
+      preferredStadium: hud.stadiumTheme,
     };
     onUpdateProfile(updated);
-    onStartMatch(selectedHome, selectedAway, difficulty, halfMinutes);
+    onStartMatch(selectedHome, selectedAway, difficulty, halfMinutes, {
+      isKnockout: false,
+      weather: hud.weather,
+      stadiumTheme: hud.stadiumTheme,
+    });
+  };
+
+  const handleLaunchQuickShootout = () => {
+    onStartStandaloneShootout(
+      selectedHome,
+      selectedAway,
+      difficulty,
+      hud.weather,
+      hud.stadiumTheme,
+    );
+  };
+
+  const handleStartNewTournament = () => {
+    const bracket = createTournamentBracket(baseHome.id);
+    onUpdateProfile({
+      ...profile,
+      selectedClubId: baseHome.id,
+      tournament: bracket,
+    });
+  };
+
+  const handlePlayTournamentRound = () => {
+    const oppId = getNextTournamentOpponentId(profile.tournament);
+    if (!oppId) return;
+    const opp = CLUBS.find((c) => c.id === oppId) || CLUBS[1];
+    const homeBase = CLUBS.find((c) => c.id === profile.tournament?.playerClubId) || baseHome;
+    const effectiveHome = buildEffectiveHomeClub(homeBase, profile.customClub, profile.upgrades);
+    onStartMatch(effectiveHome, opp, difficulty, halfMinutes, {
+      isKnockout: true,
+      weather: hud.weather,
+      stadiumTheme: hud.stadiumTheme,
+    });
+  };
+
+  const handleBuyUpgrade = (stat: 'speedLevel' | 'shootingLevel' | 'passingLevel') => {
+    const curLvl = profile.upgrades[stat];
+    if (curLvl >= 5) return;
+    const cost = UPGRADE_COSTS[curLvl];
+    if (profile.coins < cost) return;
+    onUpdateProfile({
+      ...profile,
+      coins: profile.coins - cost,
+      upgrades: {
+        ...profile.upgrades,
+        [stat]: curLvl + 1,
+      },
+    });
+  };
+
+  const handleSaveCustomClub = () => {
+    onUpdateProfile({
+      ...profile,
+      customClub: customDraft,
+    });
   };
 
   const handleSaveProfile = () => {
     onUpdateProfile({
       ...profile,
       managerName: managerInput.trim() || (lang === 'ar' ? 'المدرب البطل' : 'Champion Manager'),
-      selectedClubId: selectedHome.id,
+      selectedClubId: baseHome.id,
       difficulty,
       preferredHalfMinutes: halfMinutes,
     });
   };
 
-  // 1. Rules Reference Modal (can open during live match too)
+  const getClubLabelById = (id: string) => {
+    if (profile.tournament && id === profile.tournament.playerClubId && profile.customClub.enabled) {
+      return lang === 'ar' ? profile.customClub.name : profile.customClub.nameEn;
+    }
+    const c = CLUBS.find((x) => x.id === id);
+    return c ? getClubName(c, lang) : id;
+  };
+
+  const renderBracketSlot = (slot: TournamentMatchSlot) => (
+    <div
+      key={slot.id}
+      className={`rounded-lg border px-3 py-2 text-xs ${
+        slot.isPlayerMatch
+          ? 'border-emerald-400/50 bg-emerald-950/35'
+          : 'border-white/10 bg-black/30'
+      }`}
+    >
+      <div className="flex items-center justify-between">
+        <span
+          className={`font-bold ${
+            slot.winnerId === slot.homeId ? 'text-emerald-400' : 'text-white'
+          }`}
+        >
+          {getClubLabelById(slot.homeId)}
+        </span>
+        <span className="font-scoreboard font-bold text-slate-300">
+          {slot.homeGoals !== undefined ? slot.homeGoals : '-'}
+          {slot.penHome !== undefined ? ` (${slot.penHome})` : ''}
+        </span>
+      </div>
+      <div className="mt-1 flex items-center justify-between border-t border-white/10 pt-1">
+        <span
+          className={`font-bold ${
+            slot.winnerId === slot.awayId ? 'text-emerald-400' : 'text-slate-300'
+          }`}
+        >
+          {getClubLabelById(slot.awayId)}
+        </span>
+        <span className="font-scoreboard font-bold text-slate-300">
+          {slot.awayGoals !== undefined ? slot.awayGoals : '-'}
+          {slot.penAway !== undefined ? ` (${slot.penAway})` : ''}
+        </span>
+      </div>
+    </div>
+  );
+
+  // 1. Rules Reference Modal
   if (showRulesModal) {
     return (
       <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
@@ -238,12 +411,24 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
       { label: t.statSaves, home: hud.homeStats.saves, away: hud.awayStats.saves },
     ];
 
-    const verdict =
-      hud.homeStats.goals > hud.awayStats.goals
-        ? t.verdictWin
-        : hud.homeStats.goals < hud.awayStats.goals
-          ? t.verdictLoss
-          : t.verdictDraw;
+    const needsKnockoutShootout =
+      hud.phase === 'fulltime' &&
+      hud.isKnockout &&
+      hud.homeStats.goals === hud.awayStats.goals &&
+      !hud.shootout?.finished;
+
+    const penWinner = hud.shootout?.finished ? hud.shootout.winner : null;
+    const verdict = needsKnockoutShootout
+      ? t.knockoutDrawNotice
+      : penWinner === 'home'
+        ? t.shootoutWon
+        : penWinner === 'away'
+          ? t.shootoutLost
+          : hud.homeStats.goals > hud.awayStats.goals
+            ? t.verdictWin
+            : hud.homeStats.goals < hud.awayStats.goals
+              ? t.verdictLoss
+              : t.verdictDraw;
 
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/78 p-4">
@@ -266,8 +451,15 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                   {getClubName(hud.homeClub, lang)}
                 </div>
               </div>
-              <div className="font-scoreboard text-4xl font-extrabold text-white">
-                {hud.homeStats.goals} - {hud.awayStats.goals}
+              <div>
+                <div className="font-scoreboard text-4xl font-extrabold text-white">
+                  {hud.homeStats.goals} - {hud.awayStats.goals}
+                </div>
+                {hud.shootout?.finished && (
+                  <div className="font-scoreboard mt-1 text-xs font-bold text-amber-400">
+                    PEN: {hud.shootout.homeScore} - {hud.shootout.awayScore}
+                  </div>
+                )}
               </div>
               <div className="text-center">
                 <div
@@ -279,6 +471,15 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 </div>
               </div>
             </div>
+
+            {hud.phase === 'fulltime' && !needsKnockoutShootout && lastCoinsEarned !== null && (
+              <div className="mt-3 inline-flex items-center gap-2 rounded-md border border-amber-400/35 bg-amber-950/40 px-3.5 py-1.5 text-xs font-bold text-amber-300">
+                <Coins className="h-4 w-4" />
+                <span>
+                  {t.coinsEarnedLabel}: +{lastCoinsEarned}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="mt-5 divide-y divide-white/10 text-xs">
@@ -315,22 +516,40 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 <Play className="h-4 w-4" />
                 <span>{t.startSecondHalf}</span>
               </button>
+            ) : needsKnockoutShootout ? (
+              <button
+                type="button"
+                onClick={onStartKnockoutShootout}
+                className="flex items-center gap-2 rounded-lg bg-amber-600 px-7 py-3 text-sm font-extrabold text-white hover:bg-amber-500"
+              >
+                <Target className="h-4 w-4" />
+                <span>{t.startShootoutBtn}</span>
+              </button>
             ) : (
               <>
+                {!hud.isKnockout && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onStartMatch(hud.homeClub, hud.awayClub, difficulty, halfMinutes, {
+                        isKnockout: false,
+                        weather: hud.weather,
+                        stadiumTheme: hud.stadiumTheme,
+                      })
+                    }
+                    className="flex items-center gap-2 rounded-lg bg-emerald-600 px-6 py-3 text-sm font-bold text-white hover:bg-emerald-500"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    <span>{t.rematch}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() =>
-                    onStartMatch(hud.homeClub, hud.awayClub, difficulty, halfMinutes)
-                  }
-                  className="flex items-center gap-2 rounded-lg bg-emerald-600 px-6 py-3 text-sm font-bold text-white hover:bg-emerald-500"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  <span>{t.rematch}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onReturnToMenu}
-                  className="rounded-lg border border-white/15 bg-white/5 px-6 py-3 text-sm font-semibold text-slate-200 hover:bg-white/10"
+                  onClick={() => {
+                    if (hud.isKnockout) setActiveTab('tournament');
+                    onReturnToMenu();
+                  }}
+                  className="rounded-lg border border-white/15 bg-white/10 px-6 py-3 text-sm font-bold text-white hover:bg-white/20"
                 >
                   {t.clubAndMenu}
                 </button>
@@ -342,55 +561,52 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
     );
   }
 
-  // 4. Main Pre-Match Menu & Club Profile over live orbiting 3D stadium
+  // 4. Main Pre-Match Lobby over live orbiting 3D stadium
   if (hud.phase !== 'menu') return null;
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060b14]/62 p-4">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0b1322]/96 shadow-2xl">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060b14]/62 p-3 sm:p-4">
+      <div className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0b1322]/96 shadow-2xl">
         {/* Top Header Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-6">
-          <div className="text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-xl">
-            {t.brand}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-xl">
+              {t.brand}
+            </div>
+            <div className="flex items-center gap-1.5 rounded-md bg-amber-950/50 px-2.5 py-1 text-xs font-bold text-amber-300">
+              <Coins className="h-3.5 w-3.5" />
+              <span className="font-scoreboard">{profile.coins}</span>
+            </div>
           </div>
 
-          <nav className="flex items-center gap-1 rounded-lg bg-black/35 p-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('match')}
-              className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
-                activeTab === 'match'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              {t.tabMatch}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('profile')}
-              className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
-                activeTab === 'profile'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              {t.tabProfile}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('rules')}
-              className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
-                activeTab === 'rules'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              {t.tabRules}
-            </button>
+          <nav className="flex flex-wrap items-center gap-1 rounded-lg bg-black/35 p-1">
+            {(
+              [
+                { id: 'match', label: t.tabMatch },
+                { id: 'tournament', label: t.tabTournament },
+                { id: 'upgrades', label: t.tabUpgrades },
+                { id: 'leaderboard', label: t.tabLeaderboard },
+                { id: 'rules', label: t.tabRules },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (tab.id === 'leaderboard') onRefreshLeaderboard();
+                }}
+                className={`rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                  activeTab === tab.id
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </nav>
 
-          {/* Language Switcher (AR / EN) */}
           <button
             type="button"
             onClick={onToggleLanguage}
@@ -402,16 +618,14 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
         </header>
 
         {/* Scrollable Panel Body */}
-        <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {/* TAB 1: QUICK MATCH */}
           {activeTab === 'match' && (
-            <div className="space-y-6">
-              {/* Hero Lead-in + Audio/Commentator Quick Toggles */}
-              <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl font-extrabold text-white sm:text-3xl">
-                    {t.heroTitle}
-                  </h1>
-                  <p className="mt-1 text-sm text-slate-400">{t.heroSubtitle}</p>
+                  <h1 className="text-xl font-extrabold text-white sm:text-2xl">{t.heroTitle}</h1>
+                  <p className="mt-1 text-xs text-slate-400 sm:text-sm">{t.heroSubtitle}</p>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -447,15 +661,16 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 </div>
               </div>
 
-              {/* Team Selection 2-Column Grid */}
-              <div className="grid gap-6 md:grid-cols-2">
-                {/* Home Team Picker */}
+              {/* Team Selection 2-Column Grid (8 Clubs) */}
+              <div className="grid gap-5 md:grid-cols-2">
                 <div>
-                  <div className="mb-2.5 flex items-center justify-between text-xs font-bold text-slate-300">
+                  <div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-300">
                     <span>{t.yourTeam}</span>
-                    <span className="text-emerald-400">{getClubName(selectedHome, lang)}</span>
+                    <span className="text-emerald-400">
+                      {getClubName(selectedHome, lang)} ({selectedHome.rating})
+                    </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-2 gap-2">
                     {CLUBS.map((club) => {
                       const active = club.id === homeClubId;
                       return (
@@ -469,7 +684,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                               if (other) setAwayClubId(other.id);
                             }
                           }}
-                          className={`flex flex-col items-start rounded-lg border p-3 text-start transition-colors ${
+                          className={`flex flex-col items-start rounded-lg border p-2.5 text-start transition-colors ${
                             active
                               ? 'border-emerald-400 bg-emerald-950/50'
                               : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.07]'
@@ -477,14 +692,14 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                         >
                           <div className="flex w-full items-center justify-between">
                             <span
-                              className="h-3.5 w-7 rounded-sm"
+                              className="h-3 w-6 rounded-sm border border-white/15"
                               style={{ backgroundColor: club.primaryColor }}
                             />
                             <span className="font-scoreboard text-xs font-bold text-amber-400">
                               {club.rating}
                             </span>
                           </div>
-                          <div className="mt-2 text-sm font-bold text-white">
+                          <div className="mt-1.5 text-xs font-bold text-white sm:text-sm">
                             {getClubName(club, lang)}
                           </div>
                           <div className="text-[11px] text-slate-400">
@@ -496,13 +711,14 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* Away Team Picker */}
                 <div>
-                  <div className="mb-2.5 flex items-center justify-between text-xs font-bold text-slate-300">
+                  <div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-300">
                     <span>{t.opponentTeam}</span>
-                    <span className="text-amber-400">{getClubName(selectedAway, lang)}</span>
+                    <span className="text-amber-400">
+                      {getClubName(selectedAway, lang)} ({selectedAway.rating})
+                    </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-2 gap-2">
                     {CLUBS.map((club) => {
                       const active = club.id === awayClubId;
                       const sameAsHome = club.id === homeClubId;
@@ -512,7 +728,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                           type="button"
                           disabled={sameAsHome}
                           onClick={() => setAwayClubId(club.id)}
-                          className={`flex flex-col items-start rounded-lg border p-3 text-start transition-colors ${
+                          className={`flex flex-col items-start rounded-lg border p-2.5 text-start transition-colors ${
                             active
                               ? 'border-amber-400 bg-amber-950/40'
                               : sameAsHome
@@ -522,14 +738,14 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                         >
                           <div className="flex w-full items-center justify-between">
                             <span
-                              className="h-3.5 w-7 rounded-sm"
+                              className="h-3 w-6 rounded-sm border border-white/15"
                               style={{ backgroundColor: club.primaryColor }}
                             />
                             <span className="font-scoreboard text-xs font-bold text-slate-300">
                               {club.rating}
                             </span>
                           </div>
-                          <div className="mt-2 text-sm font-bold text-white">
+                          <div className="mt-1.5 text-xs font-bold text-white sm:text-sm">
                             {getClubName(club, lang)}
                           </div>
                           <div className="text-[11px] text-slate-400">
@@ -542,8 +758,8 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 </div>
               </div>
 
-              {/* Match Options Row */}
-              <div className="grid gap-4 border-t border-white/10 pt-5 sm:grid-cols-3">
+              {/* Match Options Row: Difficulty, Half Length, Lighting, Weather, Stadium Theme */}
+              <div className="grid gap-3 border-t border-white/10 pt-4 sm:grid-cols-2 lg:grid-cols-5">
                 <div>
                   <div className="mb-1.5 text-xs font-semibold text-slate-400">
                     {t.aiDifficulty}
@@ -560,7 +776,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                         key={d.id}
                         type="button"
                         onClick={() => setDifficulty(d.id)}
-                        className={`rounded-md py-1.5 text-xs font-bold transition-colors ${
+                        className={`rounded-md py-1.5 text-[11px] font-bold transition-colors ${
                           difficulty === d.id
                             ? 'bg-emerald-600 text-white'
                             : 'text-slate-400 hover:text-white'
@@ -573,16 +789,14 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 </div>
 
                 <div>
-                  <div className="mb-1.5 text-xs font-semibold text-slate-400">
-                    {t.halfLength}
-                  </div>
+                  <div className="mb-1.5 text-xs font-semibold text-slate-400">{t.halfLength}</div>
                   <div className="grid grid-cols-3 gap-1 rounded-lg bg-black/40 p-1">
                     {([2, 3, 5] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
                         onClick={() => setHalfMinutes(m)}
-                        className={`rounded-md py-1.5 text-xs font-bold transition-colors ${
+                        className={`rounded-md py-1.5 text-[11px] font-bold transition-colors ${
                           halfMinutes === m
                             ? 'bg-emerald-600 text-white'
                             : 'text-slate-400 hover:text-white'
@@ -610,7 +824,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                         key={l.id}
                         type="button"
                         onClick={() => onLightingChange(l.id)}
-                        className={`rounded-md py-1.5 text-xs font-bold transition-colors ${
+                        className={`rounded-md py-1.5 text-[11px] font-bold transition-colors ${
                           hud.lighting === l.id
                             ? 'bg-emerald-600 text-white'
                             : 'text-slate-400 hover:text-white'
@@ -621,30 +835,472 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                     ))}
                   </div>
                 </div>
+
+                <div>
+                  <div className="mb-1.5 text-xs font-semibold text-slate-400">
+                    {t.weatherLabel}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/40 p-1">
+                    <button
+                      type="button"
+                      onClick={() => onWeatherChange('clear')}
+                      className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-bold transition-colors ${
+                        hud.weather === 'clear'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Cloud className="h-3.5 w-3.5" />
+                      <span>{t.weatherClear}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onWeatherChange('rain')}
+                      className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-bold transition-colors ${
+                        hud.weather === 'rain'
+                          ? 'bg-sky-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <CloudRain className="h-3.5 w-3.5" />
+                      <span>{t.weatherRain}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 text-xs font-semibold text-slate-400">
+                    {t.stadiumLabel}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-black/40 p-1">
+                    {(
+                      [
+                        { id: 'european', label: t.stadiumEuropean },
+                        { id: 'desert', label: t.stadiumDesert },
+                        { id: 'classic', label: t.stadiumClassic },
+                      ] as const
+                    ).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => onStadiumThemeChange(s.id)}
+                        className={`rounded-md py-1.5 text-[11px] font-bold transition-colors ${
+                          hud.stadiumTheme === s.id
+                            ? 'bg-amber-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
-              {/* Primary CTA */}
-              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-5">
+              {/* Primary CTAs */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
                 <div className="text-xs text-slate-400">{t.controlsTagline}</div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleLaunchQuickShootout}
+                    className="flex items-center gap-2 rounded-lg border border-amber-400/45 bg-amber-950/50 px-5 py-3 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-900/60 whitespace-nowrap"
+                  >
+                    <Target className="h-4 w-4" />
+                    <span>{t.shootoutQuickCta}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLaunchMatch}
+                    className="flex items-center gap-2 rounded-lg bg-emerald-600 px-8 py-3 text-base font-extrabold text-white shadow-lg transition-colors hover:bg-emerald-500 whitespace-nowrap"
+                  >
+                    <Play className="h-5 w-5" />
+                    <span>{t.kickoffCta}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: KNOCKOUT CUP TOURNAMENT */}
+          {activeTab === 'tournament' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
+                <div>
+                  <h2 className="flex items-center gap-2 text-xl font-extrabold text-white">
+                    <Trophy className="h-5 w-5 text-amber-400" />
+                    <span>{t.tournamentTitle}</span>
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-400">{t.tournamentSub}</p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {profile.tournament?.active && (
+                    <button
+                      type="button"
+                      onClick={handlePlayTournamentRound}
+                      className="flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-extrabold text-white hover:bg-emerald-500"
+                    >
+                      <Play className="h-4 w-4" />
+                      <span>{t.playNextRoundCta}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleStartNewTournament}
+                    className="flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-950/40 px-4 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-900/50"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    <span>
+                      {profile.tournament ? t.resetTournamentCta : t.startTournamentCta}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {!profile.tournament ? (
+                <div className="flex flex-col items-center justify-center rounded-xl border border-white/10 bg-black/25 py-14 text-center">
+                  <Trophy className="h-12 w-12 text-amber-400" />
+                  <p className="mt-3 max-w-md text-sm text-slate-300">{t.tournamentSub}</p>
+                  <button
+                    type="button"
+                    onClick={handleStartNewTournament}
+                    className="mt-5 flex items-center gap-2 rounded-lg bg-emerald-600 px-7 py-3 text-sm font-extrabold text-white hover:bg-emerald-500"
+                  >
+                    <Trophy className="h-4 w-4" />
+                    <span>{t.startTournamentCta}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {profile.tournament.round === 'champion' && (
+                    <div className="rounded-xl border border-amber-400/50 bg-amber-950/45 p-4 text-center">
+                      <Trophy className="mx-auto h-9 w-9 text-amber-400" />
+                      <div className="mt-1 text-lg font-extrabold text-amber-200">
+                        {t.roundChampion}
+                      </div>
+                    </div>
+                  )}
+                  {profile.tournament.round === 'eliminated' && (
+                    <div className="rounded-xl border border-rose-400/40 bg-rose-950/40 p-4 text-center text-sm font-bold text-rose-200">
+                      {t.roundEliminated}
+                    </div>
+                  )}
+
+                  {/* 3-Column Visual Knockout Bracket */}
+                  <div className="grid gap-4 md:grid-cols-3">
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-extrabold text-amber-400">{t.roundQuarter}</div>
+                      {profile.tournament.quarterFinals.map(renderBracketSlot)}
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-extrabold text-sky-400">{t.roundSemi}</div>
+                      {profile.tournament.semiFinals.length > 0 ? (
+                        profile.tournament.semiFinals.map(renderBracketSlot)
+                      ) : (
+                        <div className="rounded-lg border border-dashed border-white/15 p-6 text-center text-xs text-slate-500">
+                          —
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-extrabold text-emerald-400">{t.roundFinal}</div>
+                      {profile.tournament.finalMatch ? (
+                        renderBracketSlot(profile.tournament.finalMatch)
+                      ) : (
+                        <div className="rounded-lg border border-dashed border-white/15 p-6 text-center text-xs text-slate-500">
+                          —
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: PLAYER UPGRADES & CUSTOM CLUB DESIGNER */}
+          {activeTab === 'upgrades' && (
+            <div className="grid gap-6 md:grid-cols-2">
+              {/* Squad Upgrades */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-base font-extrabold text-white">
+                      <TrendingUp className="h-4 w-4 text-emerald-400" />
+                      <span>{t.upgradesTitle}</span>
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-400">{t.upgradesSub}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-950/50 px-3 py-1.5 text-sm font-extrabold text-amber-300">
+                    <Coins className="h-4 w-4" />
+                    <span className="font-scoreboard">{profile.coins}</span>
+                  </div>
+                </div>
+
+                {(
+                  [
+                    { key: 'speedLevel', label: t.statSpeed, color: 'bg-emerald-500' },
+                    { key: 'shootingLevel', label: t.statShooting, color: 'bg-amber-500' },
+                    { key: 'passingLevel', label: t.statPassing, color: 'bg-sky-500' },
+                  ] as const
+                ).map((item) => {
+                  const lvl = profile.upgrades[item.key];
+                  const isMax = lvl >= 5;
+                  const cost = isMax ? 0 : UPGRADE_COSTS[lvl];
+                  const canAfford = !isMax && profile.coins >= cost;
+                  return (
+                    <div
+                      key={item.key}
+                      className="rounded-xl border border-white/10 bg-black/30 p-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="text-sm font-bold text-white">{item.label}</div>
+                          <div className="text-xs text-slate-400">
+                            {t.levelWord} {lvl} / 5 (+{lvl * 3})
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!canAfford}
+                          onClick={() => handleBuyUpgrade(item.key)}
+                          className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition-colors ${
+                            isMax
+                              ? 'bg-white/10 text-emerald-300'
+                              : canAfford
+                                ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                                : 'cursor-not-allowed bg-white/5 text-slate-500'
+                          }`}
+                        >
+                          {isMax ? (
+                            <span>{t.maxLevel}</span>
+                          ) : (
+                            <>
+                              <span>{t.upgradeBtn}</span>
+                              <span className="font-scoreboard text-amber-200">({cost})</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <div className="mt-3 grid grid-cols-5 gap-1.5">
+                        {[0, 1, 2, 3, 4].map((seg) => (
+                          <div
+                            key={seg}
+                            className={`h-2 rounded-sm ${
+                              seg < lvl ? item.color : 'bg-slate-800'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Custom Club Designer */}
+              <div className="space-y-4 rounded-xl border border-white/10 bg-black/30 p-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="flex items-center gap-2 text-base font-extrabold text-white">
+                    <Palette className="h-4 w-4 text-sky-400" />
+                    <span>{t.customClubTitle}</span>
+                  </h2>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-emerald-300">
+                    <input
+                      type="checkbox"
+                      checked={customDraft.enabled}
+                      onChange={(e) =>
+                        setCustomDraft((d) => ({ ...d, enabled: e.target.checked }))
+                      }
+                      className="h-4 w-4 accent-emerald-500"
+                    />
+                    <span>{t.customClubToggle}</span>
+                  </label>
+                </div>
+
+                {/* Live Mini Kit Preview */}
+                <div className="flex items-center justify-center gap-5 rounded-lg bg-[#08111f] py-4">
+                  <div className="flex flex-col items-center">
+                    <div
+                      className="flex h-16 w-16 items-center justify-center rounded-lg border-2 font-scoreboard text-xl font-extrabold shadow-lg"
+                      style={{
+                        backgroundColor: customDraft.primaryColor,
+                        borderColor: customDraft.secondaryColor,
+                        color: customDraft.secondaryColor,
+                      }}
+                    >
+                      10
+                    </div>
+                    <div
+                      className="mt-1 h-5 w-12 rounded-sm border border-white/15"
+                      style={{ backgroundColor: customDraft.shortsColor }}
+                    />
+                  </div>
+                  <div className="text-start">
+                    <div className="text-base font-extrabold text-white">
+                      {lang === 'ar' ? customDraft.name : customDraft.nameEn}
+                    </div>
+                    <div className="font-scoreboard text-xs text-amber-400">
+                      {lang === 'ar' ? customDraft.shortName : customDraft.shortNameEn}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="mb-1 block text-slate-400">{t.clubNameAr}</label>
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={customDraft.name}
+                      onChange={(e) => setCustomDraft((d) => ({ ...d, name: e.target.value }))}
+                      className="w-full rounded-md border border-white/15 bg-black/50 px-2.5 py-1.5 font-bold text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">{t.clubNameEn}</label>
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={customDraft.nameEn}
+                      onChange={(e) => setCustomDraft((d) => ({ ...d, nameEn: e.target.value }))}
+                      className="w-full rounded-md border border-white/15 bg-black/50 px-2.5 py-1.5 font-bold text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">{t.clubShortAr}</label>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={customDraft.shortName}
+                      onChange={(e) =>
+                        setCustomDraft((d) => ({ ...d, shortName: e.target.value }))
+                      }
+                      className="w-full rounded-md border border-white/15 bg-black/50 px-2.5 py-1.5 font-bold text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">{t.clubShortEn}</label>
+                    <input
+                      type="text"
+                      maxLength={4}
+                      value={customDraft.shortNameEn}
+                      onChange={(e) =>
+                        setCustomDraft((d) => ({ ...d, shortNameEn: e.target.value }))
+                      }
+                      className="w-full rounded-md border border-white/15 bg-black/50 px-2.5 py-1.5 font-bold uppercase text-white"
+                    />
+                  </div>
+                </div>
+
+                {/* Swatches */}
+                <div className="space-y-2.5 text-xs">
+                  {(
+                    [
+                      { key: 'primaryColor', label: t.kitPrimary },
+                      { key: 'secondaryColor', label: t.kitSecondary },
+                      { key: 'shortsColor', label: t.kitShorts },
+                    ] as const
+                  ).map((row) => (
+                    <div key={row.key} className="flex items-center justify-between">
+                      <span className="text-slate-300">{row.label}</span>
+                      <div className="flex items-center gap-1.5">
+                        {KIT_COLORS.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() =>
+                              setCustomDraft((d) => ({
+                                ...d,
+                                [row.key]: hex,
+                                ...(row.key === 'primaryColor' ? { accentHex: hex } : {}),
+                              }))
+                            }
+                            className={`h-6 w-6 rounded-full border-2 ${
+                              customDraft[row.key] === hex
+                                ? 'border-emerald-400 scale-110'
+                                : 'border-white/25'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
                 <button
                   type="button"
-                  onClick={handleLaunchMatch}
-                  className="flex items-center gap-2 rounded-lg bg-emerald-600 px-8 py-3 text-base font-extrabold text-white shadow-lg transition-colors hover:bg-emerald-500 whitespace-nowrap"
+                  onClick={handleSaveCustomClub}
+                  className="w-full rounded-lg bg-emerald-600 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-500"
                 >
-                  <Play className="h-5 w-5" />
-                  <span>{t.kickoffCta}</span>
+                  {t.saveCustomClub}
                 </button>
               </div>
             </div>
           )}
 
-          {/* Club & Manager Career Profile Tab */}
-          {activeTab === 'profile' && (
+          {/* TAB 4: CLOUD SAVE, GLOBAL LEADERBOARD & PROFILE */}
+          {activeTab === 'leaderboard' && (
             <div className="space-y-6">
+              {/* Cloud Auth & Sync Card */}
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-sky-400/30 bg-sky-950/30 p-4">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/20 text-sky-400">
+                    <Cloud className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-extrabold text-white">{t.cloudTitle}</div>
+                    <p className="mt-0.5 text-xs text-slate-300">
+                      {authUser
+                        ? `${authUser.displayName || profile.managerName} · ${
+                            cloudSyncing ? t.syncingStatus : cloudSynced ? t.syncedStatus : ''
+                          }`
+                        : t.cloudSignedOut}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {authUser ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={onRefreshLeaderboard}
+                        className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>{t.syncNow}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onSignOut}
+                        className="flex items-center gap-1.5 rounded-lg border border-rose-400/35 bg-rose-950/40 px-3 py-2 text-xs font-bold text-rose-200 hover:bg-rose-900/50"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>{t.signOut}</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onSignInGoogle}
+                      className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-500"
+                    >
+                      <LogIn className="h-4 w-4" />
+                      <span>{t.signInGoogle}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Manager Name & Career Summary */}
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-600/20 text-emerald-400">
-                    <User className="h-6 w-6" />
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600/20 text-emerald-400">
+                    <User className="h-5 w-5" />
                   </div>
                   <div>
                     <label
@@ -673,30 +1329,27 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-6 text-center">
+                <div className="flex items-center gap-5 text-center">
                   <div>
-                    <div className="font-scoreboard text-2xl font-extrabold text-amber-400">
+                    <div className="font-scoreboard text-xl font-extrabold text-amber-400">
                       {profile.trophies}
                     </div>
-                    <div className="flex items-center justify-center gap-1 text-[11px] text-slate-400">
-                      <Trophy className="h-3.5 w-3.5 text-amber-400" />
-                      <span>{t.trophies}</span>
-                    </div>
+                    <div className="text-[11px] text-slate-400">{t.trophies}</div>
                   </div>
                   <div>
-                    <div className="font-scoreboard text-2xl font-extrabold text-emerald-400">
+                    <div className="font-scoreboard text-xl font-extrabold text-emerald-400">
                       {profile.wins}
                     </div>
                     <div className="text-[11px] text-slate-400">{t.wins}</div>
                   </div>
                   <div>
-                    <div className="font-scoreboard text-2xl font-extrabold text-white">
+                    <div className="font-scoreboard text-xl font-extrabold text-white">
                       {profile.matchesPlayed}
                     </div>
                     <div className="text-[11px] text-slate-400">{t.matches}</div>
                   </div>
                   <div>
-                    <div className="font-scoreboard text-2xl font-extrabold text-sky-400">
+                    <div className="font-scoreboard text-xl font-extrabold text-sky-400">
                       {profile.goalsFor}
                     </div>
                     <div className="text-[11px] text-slate-400">{t.goalsScored}</div>
@@ -704,106 +1357,174 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 </div>
               </div>
 
-              <div className="grid gap-6 md:grid-cols-2">
+              {/* Global Leaderboard + Squad & History */}
+              <div className="grid gap-6 lg:grid-cols-2">
+                {/* Global Leaderboard Table */}
                 <div>
-                  <div className="mb-3 flex items-center justify-between">
+                  <div className="mb-2.5 flex items-center justify-between">
                     <h3 className="flex items-center gap-2 text-sm font-bold text-white">
-                      <Shield className="h-4 w-4 text-emerald-400" />
-                      <span>
-                        {t.squadTitle} {getClubName(selectedHome, lang)}
-                      </span>
+                      <Trophy className="h-4 w-4 text-amber-400" />
+                      <span>{t.leaderboardTitle}</span>
                     </h3>
-                    <span className="text-xs text-slate-400">{t.formation}</span>
-                  </div>
-                  <div className="divide-y divide-white/10 rounded-lg border border-white/10 bg-black/25 text-xs">
-                    {selectedHome.roster.map((player) => (
-                      <div
-                        key={player.number}
-                        className="flex items-center justify-between px-3 py-2"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <span className="font-scoreboard w-5 font-bold text-amber-400">
-                            {player.number}
-                          </span>
-                          <span className="font-semibold text-white">
-                            {getPlayerName(player, lang)}
-                          </span>
-                          <span className="text-[11px] text-slate-400">
-                            {getRoleLabel(player.role, lang)}
-                          </span>
-                        </div>
-                        <div className="font-scoreboard flex items-center gap-2 text-[11px] text-slate-300">
-                          <span>
-                            {t.speedShort} {player.speed}
-                          </span>
-                          <span className="text-slate-600">/</span>
-                          <span>
-                            {t.shootShort} {player.shooting}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="mb-3 flex items-center justify-between">
-                    <h3 className="flex items-center gap-2 text-sm font-bold text-white">
-                      <Award className="h-4 w-4 text-amber-400" />
-                      <span>{t.historyTitle}</span>
-                    </h3>
-                    <span className="text-xs text-slate-400">
-                      {t.cleanSheets}: {profile.cleanSheets}
-                    </span>
                   </div>
 
-                  {profile.history.length === 0 ? (
-                    <div className="flex h-48 items-center justify-center rounded-lg border border-white/10 bg-black/20 p-6 text-center text-xs text-slate-400">
-                      {t.noMatchesYet}
+                  {leaderboard.length === 0 ? (
+                    <div className="flex h-48 items-center justify-center rounded-lg border border-white/10 bg-black/25 p-6 text-center text-xs text-slate-400">
+                      {t.leaderboardEmpty}
                     </div>
                   ) : (
-                    <div className="max-h-56 divide-y divide-white/10 overflow-y-auto rounded-lg border border-white/10 bg-black/25 text-xs">
-                      {profile.history.map((m) => (
-                        <div
-                          key={m.id}
-                          className="flex items-center justify-between px-3 py-2.5"
-                        >
-                          <div>
-                            <div className="font-semibold text-white">
-                              {m.homeName} × {m.awayName}
-                            </div>
-                            <div className="text-[11px] text-slate-500">{m.date}</div>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <span className="font-scoreboard text-sm font-bold text-white">
-                              {m.homeGoals} - {m.awayGoals}
+                    <div className="max-h-64 overflow-y-auto rounded-lg border border-white/10 bg-black/25 text-xs">
+                      <div className="grid grid-cols-12 border-b border-white/10 bg-white/[0.04] px-3 py-2 font-bold text-slate-400">
+                        <span className="col-span-1">{t.colRank}</span>
+                        <span className="col-span-5">{t.colManager}</span>
+                        <span className="col-span-2 text-center">{t.colTrophies}</span>
+                        <span className="col-span-2 text-center">{t.colWins}</span>
+                        <span className="col-span-2 text-end">{t.colPoints}</span>
+                      </div>
+                      {leaderboard.map((row, idx) => {
+                        const isMe = authUser?.uid === row.uid;
+                        return (
+                          <div
+                            key={row.uid}
+                            className={`grid grid-cols-12 items-center border-b border-white/5 px-3 py-2 ${
+                              isMe ? 'bg-emerald-950/40' : ''
+                            }`}
+                          >
+                            <span className="font-scoreboard col-span-1 font-extrabold text-amber-400">
+                              {idx + 1}
                             </span>
-                            <span
-                              className={`text-[11px] font-bold ${
-                                m.result === 'win'
-                                  ? 'text-emerald-400'
-                                  : m.result === 'loss'
-                                    ? 'text-rose-400'
-                                    : 'text-amber-400'
-                              }`}
-                            >
-                              {m.result === 'win'
-                                ? t.resultWin
-                                : m.result === 'loss'
-                                  ? t.resultLoss
-                                  : t.resultDraw}
+                            <div className="col-span-5 flex items-center gap-2 truncate">
+                              <span
+                                className="h-3 w-1.5 shrink-0 rounded-sm"
+                                style={{ backgroundColor: row.clubColor }}
+                              />
+                              <div className="truncate">
+                                <div className="truncate font-bold text-white">
+                                  {row.managerName}
+                                </div>
+                                <div className="truncate text-[10px] text-slate-400">
+                                  {row.clubName}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="font-scoreboard col-span-2 text-center font-bold text-amber-300">
+                              {row.trophies}
+                            </span>
+                            <span className="font-scoreboard col-span-2 text-center font-bold text-emerald-400">
+                              {row.wins}
+                            </span>
+                            <span className="font-scoreboard col-span-2 text-end font-extrabold text-white">
+                              {row.points}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Squad Roster & Match History */}
+                <div className="space-y-4">
+                  <div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <h3 className="flex items-center gap-2 text-sm font-bold text-white">
+                        <Shield className="h-4 w-4 text-emerald-400" />
+                        <span>
+                          {t.squadTitle} {getClubName(selectedHome, lang)}
+                        </span>
+                      </h3>
+                      <span className="text-xs text-slate-400">{t.formation}</span>
+                    </div>
+                    <div className="divide-y divide-white/10 rounded-lg border border-white/10 bg-black/25 text-xs">
+                      {selectedHome.roster.map((player) => (
+                        <div
+                          key={player.number}
+                          className="flex items-center justify-between px-3 py-1.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="font-scoreboard w-5 font-bold text-amber-400">
+                              {player.number}
+                            </span>
+                            <span className="font-semibold text-white">
+                              {getPlayerName(player, lang)}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              {getRoleLabel(player.role, lang)}
+                            </span>
+                          </div>
+                          <div className="font-scoreboard flex items-center gap-2 text-[11px] text-slate-300">
+                            <span>
+                              {t.speedShort} {player.speed}
+                            </span>
+                            <span className="text-slate-600">/</span>
+                            <span>
+                              {t.shootShort} {player.shooting}
                             </span>
                           </div>
                         </div>
                       ))}
                     </div>
-                  )}
+                  </div>
+
+                  <div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <h3 className="flex items-center gap-2 text-sm font-bold text-white">
+                        <Award className="h-4 w-4 text-amber-400" />
+                        <span>{t.historyTitle}</span>
+                      </h3>
+                      <span className="text-xs text-slate-400">
+                        {t.cleanSheets}: {profile.cleanSheets}
+                      </span>
+                    </div>
+                    {profile.history.length === 0 ? (
+                      <div className="rounded-lg border border-white/10 bg-black/20 p-4 text-center text-xs text-slate-400">
+                        {t.noMatchesYet}
+                      </div>
+                    ) : (
+                      <div className="max-h-36 divide-y divide-white/10 overflow-y-auto rounded-lg border border-white/10 bg-black/25 text-xs">
+                        {profile.history.map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex items-center justify-between px-3 py-2"
+                          >
+                            <div>
+                              <div className="font-semibold text-white">
+                                {m.homeName} × {m.awayName}
+                              </div>
+                              <div className="text-[10px] text-slate-500">{m.date}</div>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              <span className="font-scoreboard font-bold text-white">
+                                {m.homeGoals}-{m.awayGoals}
+                                {m.penScore ? ` (${m.penScore})` : ''}
+                              </span>
+                              <span
+                                className={`text-[11px] font-bold ${
+                                  m.result === 'win'
+                                    ? 'text-emerald-400'
+                                    : m.result === 'loss'
+                                      ? 'text-rose-400'
+                                      : 'text-amber-400'
+                                }`}
+                              >
+                                {m.result === 'win'
+                                  ? t.resultWin
+                                  : m.result === 'loss'
+                                    ? t.resultLoss
+                                    : t.resultDraw}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Rules & Controls Tab */}
+          {/* TAB 5: RULES & CONTROLS */}
           {activeTab === 'rules' && (
             <div className="grid gap-6 md:grid-cols-2">
               <div className="space-y-3">

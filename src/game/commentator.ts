@@ -4,6 +4,14 @@ export type CommentaryEventKind =
   | 'kickoff'
   | 'second_half'
   | 'goal'
+  | 'replay'
+  | 'skill'
+  | 'substitution'
+  | 'tactic'
+  | 'rain'
+  | 'shootout_start'
+  | 'shootout_goal'
+  | 'shootout_miss'
   | 'save'
   | 'post'
   | 'offside'
@@ -23,11 +31,13 @@ export type CommentaryEventKind =
 
 export interface CommentaryContext {
   player?: string;
+  playerIn?: string;
   team?: string;
   homeTeam?: string;
   awayTeam?: string;
   homeGoals?: number;
   awayGoals?: number;
+  tacticLabel?: string;
 }
 
 const HIGH_PRIORITY = new Set<CommentaryEventKind>([
@@ -38,6 +48,10 @@ const HIGH_PRIORITY = new Set<CommentaryEventKind>([
   'fulltime',
   'kickoff',
   'second_half',
+  'shootout_start',
+  'shootout_goal',
+  'shootout_miss',
+  'substitution',
 ]);
 
 const MEDIUM_PRIORITY = new Set<CommentaryEventKind>([
@@ -47,17 +61,16 @@ const MEDIUM_PRIORITY = new Set<CommentaryEventKind>([
   'yellow_card',
   'corner',
   'free_kick',
+  'skill',
+  'replay',
+  'tactic',
+  'rain',
 ]);
 
 function pick<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-/**
- * Bilingual Live Football Broadcaster (Arabic & English).
- * Uses the browser's native Web Speech API (`speechSynthesis`) for real spoken commentary
- * while emitting live caption text for the broadcast HUD ticker.
- */
 export class MatchCommentator {
   private language: Language = 'ar';
   private enabled = true;
@@ -94,10 +107,6 @@ export class MatchCommentator {
     }
   }
 
-  public getLanguage(): Language {
-    return this.language;
-  }
-
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
@@ -124,7 +133,7 @@ export class MatchCommentator {
       try {
         window.speechSynthesis.cancel();
       } catch {
-        // Ignore synthesis cancel errors
+        // Ignore
       }
     }
   }
@@ -149,16 +158,14 @@ export class MatchCommentator {
     const now = performance.now();
     const isHigh = HIGH_PRIORITY.has(kind);
     const isMed = MEDIUM_PRIORITY.has(kind);
-
-    // Rate-limit chatter so commentary sounds natural and broadcast-paced
-    const minGap = isHigh ? 600 : isMed ? 2600 : 6500;
+    const minGap = isHigh ? 550 : isMed ? 2400 : 6200;
     if (now - this.lastSpokenAt < minGap) return;
 
     const line = this.buildLine(kind, ctx);
     if (!line) return;
 
     this.lastSpokenAt = now;
-    this.emitCaption(line, isHigh ? 5200 : 3800);
+    this.emitCaption(line, isHigh ? 5000 : 3800);
 
     if (this.muted || this.volume <= 0.02) return;
     this.speak(line, isHigh);
@@ -171,12 +178,8 @@ export class MatchCommentator {
     if (matching.length === 0) return null;
 
     if (lang === 'ar') {
-      return (
-        matching.find((v) => /sa|eg|ae/i.test(v.lang)) ||
-        matching[0]
-      );
+      return matching.find((v) => /sa|eg|ae/i.test(v.lang)) || matching[0];
     }
-    // Prefer lively British or US English broadcast voice
     return (
       matching.find((v) => /en-gb/i.test(v.lang)) ||
       matching.find((v) => /en-us/i.test(v.lang)) ||
@@ -193,24 +196,22 @@ export class MatchCommentator {
       } else if (synth.speaking) {
         return;
       }
-
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = this.language === 'ar' ? 'ar-SA' : 'en-GB';
       const voice = this.pickVoice(this.language);
       if (voice) utter.voice = voice;
-
       utter.volume = Math.min(1, this.volume);
       utter.rate = dramatic ? 1.12 : 1.04;
       utter.pitch = dramatic ? 1.14 : 1.02;
-
       synth.speak(utter);
     } catch {
-      // Gracefully fall back to on-screen broadcast caption if speechSynthesis fails
+      // Fallback to caption bar
     }
   }
 
   private buildLine(kind: CommentaryEventKind, ctx: CommentaryContext): string {
     const p = ctx.player || (this.language === 'ar' ? 'المهاجم' : 'the striker');
+    const pIn = ctx.playerIn || '';
     const team = ctx.team || '';
     const home = ctx.homeTeam || '';
     const away = ctx.awayTeam || '';
@@ -227,56 +228,48 @@ export class MatchCommentator {
             `صافرة البداية تنطلق الآن! مواجهة نارية بين ${home} و${away}!`,
           ]);
         case 'second_half':
-          return pick([
-            'ينطلق الشوط الثاني الآن بعد تبديل الملاعب، من سيحسم المواجهة؟',
-            'عودة إلى الإثارة في الشوط الثاني وسط تشجيع هائل من الجماهير!',
-          ]);
+          return 'ينطلق الشوط الثاني الآن بعد تبديل الملاعب، من سيحسم المواجهة؟';
         case 'goal':
           return pick([
             `جووووول! هدف عالمي يا سلام! ${p} يمزق الشباك لصالح ${team}!`,
             `الله الله الله! تسديدة لا تُصد ولا تُرد من ${p}! هدف رائع لـ ${team}!`,
             `في المرمى! جوووول! ${p} يشعل المدرجات بهدف لا يُنسى!`,
           ]);
+        case 'replay':
+          return 'نشاهد الآن الإعادة البطيئة لهذا الهدف الرائع من زاوية قريبة!';
+        case 'skill':
+          return pick([
+            `يا سلام على المهارة! ${p} يراوغ بدوران 360 درجة مذهل!`,
+            `مهارة فردية عالمية من ${p} يتلاعب بالدفاع!`,
+          ]);
+        case 'substitution':
+          return `تبديل تكتيكي الآن: يدخل ${pIn} بدلاً من ${p} لتنشيط الصفوف!`;
+        case 'tactic':
+          return `تغيير تكتيكي من المدرب: الفريق يتحول إلى أسلوب ${ctx.tacticLabel || 'جديد'}!`;
+        case 'rain':
+          return 'الأمطار تهطل على أرضية الملعب الآن! الكرة ستكون أسرع على العشب المبلل!';
+        case 'shootout_start':
+          return 'لحظة الحقيقة! ركلات الترجيح الحاسمة لتحديد الفائز، أعصاب من حديد في الملعب!';
+        case 'shootout_goal':
+          return `في الشباك! ${p} يسجل ركلة الترجيح بهدوء الكبار!`;
+        case 'shootout_miss':
+          return `ضاعت! تصدي رائع أو كرة خارج المرمى في ركلات الترجيح! يا لها من إثارة!`;
         case 'save':
-          return pick([
-            `يا سلام على هذا التصدي الأسطوري! الحارس ${p} ينقذ مرماه ببراعة!`,
-            `تألق خيالي من ${p}! يمنع هدفاً محققاً بأطراف أصابعه!`,
-          ]);
+          return `يا سلام على هذا التصدي الأسطوري! الحارس ${p} ينقذ مرماه ببراعة!`;
         case 'post':
-          return pick([
-            'يا الله! في القائم! كادت أن تكون هدفاً خيالياً!',
-            'العارضة تتدخل وتنقذ المرمى! يا لها من تسديدة صاروخية!',
-          ]);
+          return 'يا الله! في القائم! كادت أن تكون هدفاً خيالياً!';
         case 'offside':
-          return pick([
-            `صافرة الحكم وتسلل واضح على ${p}!`,
-            `الراية ترتفع، تسلل محتسب على ${p} وركلة حرة للمنافس.`,
-          ]);
+          return `صافرة الحكم وتسلل واضح على ${p}!`;
         case 'penalty':
-          return pick([
-            `ركلة جزاء! قرار حاسم من الحكم بعد عرقلة داخل منطقة الجزاء لصالح ${team}!`,
-            `ضربة جزاء في لحظة نارية! الأنظار كلها تتجه نحو نقطة الـ 11 متراً!`,
-          ]);
+          return `ركلة جزاء! قرار حاسم من الحكم لصالح ${team}!`;
         case 'yellow_card':
-          return pick([
-            `بطاقة صفراء يشهرها الحكم في وجه ${p} بعد تدخل قوي!`,
-            `إنذار مستحق للاعب ${p}، عليه الحذر في باقي دقائق المباراة.`,
-          ]);
+          return `بطاقة صفراء يشهرها الحكم في وجه ${p} بعد تدخل قوي!`;
         case 'red_card':
-          return pick([
-            `بطاقة حمراء وطرد مباشر للاعب ${p}! موقف صعب للغاية على فريقه!`,
-            `الحكم لا يتردد! البطاقة الحمراء تخرج بوجه ${p} ويغادر أرضية الملعب!`,
-          ]);
+          return `بطاقة حمراء وطرد مباشر للاعب ${p}! موقف صعب على فريقه!`;
         case 'foul':
-          return pick([
-            `خطأ وركلة حرة بعد تدخل من ${p}.`,
-            `صافرة الحكم تحتسب مخالفة لصالح ${team}.`,
-          ]);
+          return `خطأ وركلة حرة بعد تدخل من ${p}.`;
         case 'corner':
-          return pick([
-            `ركلة ركنية خطيرة لصالح ${team}، الكل يصعد داخل منطقة الجزاء!`,
-            `المدافع يبعدها إلى ركنية لصالح ${team}!`,
-          ]);
+          return `ركلة ركنية خطيرة لصالح ${team}، الكل يصعد داخل منطقة الجزاء!`;
         case 'throw_in':
           return `رمية تماس من الخط الجانبي لصالح ${team}.`;
         case 'goal_kick':
@@ -286,81 +279,63 @@ export class MatchCommentator {
         case 'halftime':
           return `صافرة نهاية الشوط الأول والنتيجة ${score}، استراحة قصيرة ونعود إليكم!`;
         case 'fulltime':
-          return `صافرة النهاية! تنتهي هذه الملحمة الكروية بنتيجة ${score}! يا لها من مباراة!`;
+          return `صافرة النهاية! تنتهي هذه الملحمة الكروية بنتيجة ${score}!`;
         case 'danger':
-          return pick([
-            `هجمة خطيرة جداً! ${p} يتوغل نحو منطقة الجزاء!`,
-            `فرصة سانحة للتسديد! الجماهير تقف على أعصابها!`,
-          ]);
+          return `هجمة خطيرة جداً! ${p} يتوغل نحو منطقة الجزاء!`;
         case 'pass_play':
-          return pick([
-            `تمريرة متقنة من ${p} وبناء هجومي منظم!`,
-            `تبادل رائع للكرة في وسط الملعب عن طريق ${p}.`,
-          ]);
+          return `تمريرة متقنة من ${p} وبناء هجومي منظم!`;
         case 'shot_wide':
-          return pick([
-            `تسديدة قوية من ${p} تمر بجانب المرمى!`,
-            `محاولة جريئة من ${p} والكرة تعلو العارضة بقليل!`,
-          ]);
+          return `تسديدة قوية من ${p} تمر بجانب المرمى!`;
       }
     } else {
       switch (kind) {
         case 'kickoff':
           return pick([
-            `Welcome to Champions Pitch! ${home} versus ${away} is underway under the lights!`,
-            `The referee blows the whistle and we are off! ${home} against ${away}!`,
+            `Welcome to Champions Pitch! ${home} versus ${away} is underway!`,
+            `The whistle blows and we are off! ${home} against ${away}!`,
           ]);
         case 'second_half':
-          return pick([
-            'Second half underway! Teams have swapped ends — everything to play for!',
-            'Back in action for the second half and the crowd is roaring!',
-          ]);
+          return 'Second half underway! Teams have swapped ends — everything to play for!';
         case 'goal':
           return pick([
             `GOOOAL! What a phenomenal strike from ${p}! ${team} sends the stadium wild!`,
             `UNBELIEVABLE FINISH! ${p} fires it into the net for ${team}!`,
-            `IT'S IN! Brilliant goal by ${p}! Listen to that crowd roar!`,
           ]);
+        case 'replay':
+          return 'Let us enjoy that magnificent goal again in cinematic slow motion!';
+        case 'skill':
+          return pick([
+            `OUTRAGEOUS SKILL! ${p} pulls off a silky 360 roulette spin!`,
+            `Pure magic from ${p} — leaves the defender for dead!`,
+          ]);
+        case 'substitution':
+          return `Fresh legs coming on! ${pIn} replaces ${p}!`;
+        case 'tactic':
+          return `Tactical switch from the touchline — shifting to ${ctx.tacticLabel || 'new'} shape!`;
+        case 'rain':
+          return 'Rain is pouring down on the turf now — expect slick, zipping passes!';
+        case 'shootout_start':
+          return 'A penalty shootout will decide it! Maximum tension inside the stadium!';
+        case 'shootout_goal':
+          return `COOL AS ICE! ${p} buries the spot-kick into the net!`;
+        case 'shootout_miss':
+          return 'SAVED OR MISSED! Massive drama in this penalty shootout!';
         case 'save':
-          return pick([
-            `SENSATIONAL SAVE! ${p} flies across the goal to keep it out!`,
-            `What reflexes from ${p}! Denies a certain goal!`,
-          ]);
+          return `SENSATIONAL SAVE! ${p} flies across the goal to keep it out!`;
         case 'post':
-          return pick([
-            'OFF THE WOODWORK! Inches away from an absolute screamer!',
-            'CLANG! That rocket rattles the frame of the goal!',
-          ]);
+          return 'OFF THE WOODWORK! Inches away from an absolute screamer!';
         case 'offside':
-          return pick([
-            `Whistle blows — offside flag is up against ${p}!`,
-            `Just mistimed the run! Offside called on ${p}.`,
-          ]);
+          return `Whistle blows — offside flag is up against ${p}!`;
         case 'penalty':
-          return pick([
-            `PENALTY KICK! Huge drama in the box — ${team} has a golden chance from the spot!`,
-            `The referee points straight to the spot! Penalty for ${team}!`,
-          ]);
+          return `PENALTY KICK! Huge drama in the box — ${team} has a chance from the spot!`;
         case 'yellow_card':
-          return pick([
-            `Yellow card shown to ${p} for that late sliding challenge!`,
-            `${p} goes into the referee's book — needs to be careful now.`,
-          ]);
+          return `Yellow card shown to ${p} for that late challenge!`;
         case 'red_card':
-          return pick([
-            `RED CARD! ${p} is sent off! That changes the entire match!`,
-            `Marching orders for ${p}! Down to ten men now!`,
-          ]);
+          return `RED CARD! ${p} is sent off! That changes the match!`;
         case 'foul':
-          return pick([
-            `Whistle goes for a foul by ${p}. Free kick awarded.`,
-            `A bit too eager there from ${p} — free kick to ${team}.`,
-          ]);
+          return `Whistle goes for a foul by ${p}. Free kick awarded.`;
         case 'corner':
-          return pick([
-            `Corner kick for ${team}! Big players pushing into the box!`,
-            `Deflected behind — ${team} will swing in a corner!`,
-          ]);
+          return `Corner kick for ${team}! Big players pushing into the box!`;
         case 'throw_in':
           return `Ball out of play — throw-in for ${team}.`;
         case 'goal_kick':
@@ -368,24 +343,15 @@ export class MatchCommentator {
         case 'free_kick':
           return `Free kick awarded to ${team} as the defensive wall lines up.`;
         case 'halftime':
-          return `That is half-time! The score stands at ${score}. Stay tuned for the second half!`;
+          return `Half-time! The score stands at ${score}.`;
         case 'fulltime':
-          return `FULL TIME! The final whistle blows at ${score}! What a contest!`;
+          return `FULL TIME! The final whistle blows at ${score}!`;
         case 'danger':
-          return pick([
-            `Dangerous break! ${p} is driving straight toward the penalty box!`,
-            `Here comes the attack — the crowd rises to its feet!`,
-          ]);
+          return `Dangerous break! ${p} is driving straight toward the penalty box!`;
         case 'pass_play':
-          return pick([
-            `Crisp passing move initiated by ${p}!`,
-            `Lovely vision from ${p} to keep possession flowing.`,
-          ]);
+          return `Crisp passing move initiated by ${p}!`;
         case 'shot_wide':
-          return pick([
-            `Powerful effort from ${p} — just off target!`,
-            `${p} lets fly from distance, forcing gasps from the stands!`,
-          ]);
+          return `Powerful effort from ${p} — just off target!`;
       }
     }
   }

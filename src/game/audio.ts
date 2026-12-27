@@ -11,6 +11,8 @@ export class StadiumAudioEngine {
   private crowdHighFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private crowdSource: AudioBufferSourceNode | null = null;
+  private rainGain: GainNode | null = null;
+  private rainSource: AudioBufferSourceNode | null = null;
   private drumTimer: number | null = null;
   private drumStep = 0;
 
@@ -18,6 +20,7 @@ export class StadiumAudioEngine {
   private volume = 0.72;
   private excitement = 0.2;
   private isLiveMatch = false;
+  private isRaining = false;
   private initialized = false;
 
   public unlock(): void {
@@ -115,6 +118,23 @@ export class StadiumAudioEngine {
     this.crowdHighFilter = highFilter;
     this.crowdGain = crowdGain;
 
+    // Continuous filtered rain layer (silent unless weather === 'rain')
+    const rainSource = this.ctx.createBufferSource();
+    rainSource.buffer = this.noiseBuffer;
+    rainSource.loop = true;
+    const rainHp = this.ctx.createBiquadFilter();
+    rainHp.type = 'bandpass';
+    rainHp.frequency.value = 2600;
+    rainHp.Q.value = 0.55;
+    const rainGain = this.ctx.createGain();
+    rainGain.gain.value = this.isRaining ? 0.24 : 0.0;
+    rainSource.connect(rainHp);
+    rainHp.connect(rainGain);
+    rainGain.connect(this.masterGain);
+    rainSource.start();
+    this.rainSource = rainSource;
+    this.rainGain = rainGain;
+
     this.startStadiumDrums();
   }
 
@@ -210,6 +230,13 @@ export class StadiumAudioEngine {
   public setLiveMatch(live: boolean): void {
     this.isLiveMatch = live;
     this.setCrowdExcitement(live ? 0.28 : 0.12);
+  }
+
+  public setRaining(raining: boolean): void {
+    this.isRaining = raining;
+    if (this.rainGain && this.ctx) {
+      this.rainGain.gain.setTargetAtTime(raining ? 0.24 : 0.0, this.ctx.currentTime, 0.35);
+    }
   }
 
   public setMuted(muted: boolean): void {
@@ -501,6 +528,28 @@ export class StadiumAudioEngine {
     src.start(now, Math.random(), 0.3);
   }
 
+  public playSkillWhoosh(): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(520, now);
+    bp.frequency.exponentialRampToValueAtTime(1950, now + 0.18);
+    bp.frequency.exponentialRampToValueAtTime(640, now + 0.36);
+    bp.Q.value = 2.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, Math.random(), 0.4);
+  }
+
   public dispose(): void {
     if (this.drumTimer !== null) {
       window.clearInterval(this.drumTimer);
@@ -508,6 +557,7 @@ export class StadiumAudioEngine {
     }
     try {
       this.crowdSource?.stop();
+      this.rainSource?.stop();
       this.ctx?.close();
     } catch {
       // Ignore audio cleanup errors
