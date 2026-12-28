@@ -46,8 +46,10 @@
   .hud-controls { gap: 4px; flex-wrap: nowrap; }
   .hud-controls > button { height: 32px; padding-inline: 8px; font-size: 11px; }
   .hud-secondary { display: none !important; }
-  .hud-tactics { padding: 2px; }
-  .hud-tactics button { padding: 3px 7px; font-size: 10px; }
+  /* Tactic switcher lives in the camera panel here, freeing top-bar
+     width for the always-visible camera/formation button. */
+  .hud-tactics { display: none !important; }
+  .hud-cam-panel { top: 52px !important; max-height: calc(100dvh - 60px) !important; padding: 10px; }
   .hud-commentary > div { padding: 3px 10px; font-size: 11px; max-width: 420px; }
   .hud-banner {
     position: fixed;

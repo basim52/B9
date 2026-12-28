@@ -32,7 +32,9 @@ import {
   ClubKit,
   CLUBS,
   createEmptyTeamStats,
+  DEFAULT_FORMATION,
   DifficultyLevel,
+  FormationId,
   GameHudSnapshot,
   Language,
   LeaderboardEntry,
@@ -61,6 +63,7 @@ const INITIAL_HUD: GameHudSnapshot = {
   shotPower: 0,
   skillCooldown: 0,
   tactic: 'balanced',
+  formation: DEFAULT_FORMATION,
   weather: 'clear',
   stadiumTheme: 'european',
   isReplay: false,
@@ -435,7 +438,10 @@ function ChampionsPitchApp() {
     const engine = new FootballEngine(
       mount,
       (snapshot) => {
-        setHud(snapshot);
+        setHud((prev) => ({
+          ...snapshot,
+          formation: snapshot.formation ?? prev.formation ?? DEFAULT_FORMATION,
+        }));
       },
       (homeClub, awayClub, homeStats, awayStats, difficulty, penHome, penAway, isKnockout) => {
         // Online guest: the result belongs to the host's home team, not to
@@ -532,14 +538,20 @@ function ChampionsPitchApp() {
       away: ClubKit,
       difficulty: DifficultyLevel,
       halfMinutes: 2 | 3 | 5,
-      opts?: MatchStartOptions & { context?: MatchContext },
+      opts?: MatchStartOptions & { context?: MatchContext; formation?: FormationId },
     ) => {
       setLastCoinsEarned(null);
       setLastRewards(null);
       matchContextRef.current =
         opts?.context ?? (opts?.isKnockout ? { kind: 'tournament' } : { kind: 'friendly' });
       const { context: _context, ...engineOpts } = opts ?? {};
+      // engineOpts carries the chosen `formation` through to the engine's
+      // start options (consumed there once wired; harmless until then).
       engineRef.current?.startNewMatch(home, away, difficulty, halfMinutes, engineOpts);
+      if (engineOpts.formation) {
+        const chosen = engineOpts.formation;
+        setHud((prev) => ({ ...prev, formation: chosen }));
+      }
     },
     [],
   );
@@ -608,6 +620,17 @@ function ChampionsPitchApp() {
 
   const handleTacticChange = useCallback((tactic: TacticMode) => {
     engineRef.current?.setTactic(tactic);
+  }, []);
+
+  const handleFormationChange = useCallback((formation: FormationId) => {
+    // Safe until the engine exposes setFormation: optional call on a
+    // widened view of the engine, plus an optimistic HUD update so the
+    // panel reflects the choice immediately.
+    const engine = engineRef.current as
+      | (FootballEngine & { setFormation?: (f: FormationId) => void })
+      | null;
+    engine?.setFormation?.(formation);
+    setHud((prev) => ({ ...prev, formation }));
   }, []);
 
   const handleSubstitute = useCallback((outPlayerId: string, benchIndex: number) => {
@@ -688,6 +711,7 @@ function ChampionsPitchApp() {
           onLightingChange={handleLightingChange}
           onWeatherChange={handleWeatherChange}
           onTacticChange={handleTacticChange}
+          onFormationChange={handleFormationChange}
           onSubstitute={handleSubstitute}
           onSkipReplay={() =>
             onlineRole === 'guest' ? sendGuestAction('skipReplay') : engineRef.current?.skipReplay()

@@ -29,6 +29,7 @@ import {
   CLUBS,
   createEmptyTeamStats,
   DifficultyLevel,
+  FormationId,
   GameHudSnapshot,
   Language,
   MatchEvent,
@@ -128,18 +129,36 @@ export interface VirtualInputState {
 
 export interface MatchStartOptions {
   isKnockout?: boolean;
+  formation?: FormationId;
   weather?: WeatherType;
   stadiumTheme?: StadiumTheme;
 }
 
-const FORMATION_ANCHORS: Record<PlayerRole, { x: number; z: number }> = {
-  GK: { x: -0.94, z: 0 },
-  LB: { x: -0.58, z: -0.44 },
-  RB: { x: -0.58, z: 0.44 },
-  CM: { x: -0.22, z: -0.18 },
-  CAM: { x: 0.08, z: 0.2 },
-  LW: { x: 0.4, z: -0.46 },
-  ST: { x: 0.52, z: 0.14 },
+/** Home-team shape anchors per selectable formation (7v7: GK + 6).
+ *  Roles are re-slotted, so the shape really changes where players stand:
+ *  2-3-1 packs midfield, 3-2-1 drops CAM into a back three,
+ *  2-1-3 pushes both wide men high beside the striker. */
+const FORMATION_ANCHORS: Record<FormationId, Record<PlayerRole, { x: number; z: number }>> = {
+  '2-2-2': {
+    GK: { x: -0.94, z: 0 }, LB: { x: -0.58, z: -0.44 }, RB: { x: -0.58, z: 0.44 },
+    CM: { x: -0.22, z: -0.18 }, CAM: { x: 0.08, z: 0.2 },
+    LW: { x: 0.4, z: -0.46 }, ST: { x: 0.52, z: 0.14 },
+  },
+  '2-3-1': {
+    GK: { x: -0.94, z: 0 }, LB: { x: -0.6, z: -0.4 }, RB: { x: -0.6, z: 0.4 },
+    CM: { x: -0.18, z: -0.42 }, CAM: { x: -0.05, z: 0 },
+    LW: { x: -0.18, z: 0.42 }, ST: { x: 0.5, z: 0 },
+  },
+  '3-2-1': {
+    GK: { x: -0.94, z: 0 }, LB: { x: -0.62, z: -0.48 }, RB: { x: -0.62, z: 0.48 },
+    CM: { x: -0.25, z: -0.22 }, CAM: { x: -0.66, z: 0 },
+    LW: { x: -0.02, z: 0.3 }, ST: { x: 0.48, z: -0.05 },
+  },
+  '2-1-3': {
+    GK: { x: -0.94, z: 0 }, LB: { x: -0.56, z: -0.42 }, RB: { x: -0.56, z: 0.42 },
+    CM: { x: -0.12, z: 0 }, CAM: { x: 0.34, z: 0 },
+    LW: { x: 0.46, z: -0.5 }, ST: { x: 0.52, z: 0.38 },
+  },
 };
 
 function detectSoftwareWebGL(): boolean {
@@ -235,6 +254,7 @@ export class FootballEngine {
 
   // Live Tactics & Substitutions
   private tactic: TacticMode = 'balanced';
+  private formation: FormationId = '2-2-2';
   private homeBench: BenchMember[] = [];
   private subsRemaining = 3;
 
@@ -268,6 +288,7 @@ export class FootballEngine {
   private celebrationScorer: PlayerEntity | null = null;
   private celebrationTeam: TeamSide | null = null;
   private celebrationSecondBurstDone = false;
+  private celebrationStyle: 0 | 1 | 2 | 3 = 0;
 
   // Kick feel: aim arrow, ball trail, confetti, camera punch
   private aimArrow!: THREE.Group;
@@ -915,7 +936,7 @@ export class FootballEngine {
     const spawnClub = (club: ClubKit, team: TeamSide) => {
       club.roster.forEach((member, idx) => {
         const isGK = member.role === 'GK';
-        const anchor = FORMATION_ANCHORS[member.role];
+        const anchor = FORMATION_ANCHORS[team === 'home' ? this.formation : '2-2-2'][member.role];
         const rig = buildCharacterRig({
           jerseyColor: isGK ? club.gkColor : club.primaryColor,
           secondaryColor: club.secondaryColor,
@@ -988,6 +1009,7 @@ export class FootballEngine {
     this.difficulty = difficulty;
     this.halfRealSeconds = halfMinutes * 60;
     this.isKnockout = Boolean(options.isKnockout);
+    if (options.formation) this.formation = options.formation;
     if (options.weather) this.weather = options.weather;
     if (options.stadiumTheme) this.stadiumTheme = options.stadiumTheme;
 
@@ -1098,6 +1120,27 @@ export class FootballEngine {
     this.commentator.announce('tactic', {
       tacticLabel: ar ? labels[tactic].ar : labels[tactic].en,
     });
+    this.emitHud();
+  }
+
+  /** Change the home shape live: re-slot every home anchor; players
+   *  drift to the new spots through normal AI positioning. */
+  public setFormation(formation: FormationId): void {
+    if (this.formation === formation) return;
+    this.formation = formation;
+    for (const p of this.players) {
+      if (p.team !== 'home') continue;
+      const anchor = FORMATION_ANCHORS[formation][p.role];
+      p.homeAnchorX = anchor.x;
+      p.homeAnchorZ = anchor.z;
+    }
+    const ar = this.language === 'ar';
+    this.showBanner(
+      ar ? 'تغيير الخطة' : 'Formation Change',
+      formation,
+      'sky',
+      2.0,
+    );
     this.emitHud();
   }
 
@@ -1448,6 +1491,7 @@ export class FootballEngine {
       radar,
       crowdExcitement: r2(this.crowdExcitement),
       tactic: this.tactic,
+      formation: this.formation,
       weather: this.weather,
       stadiumTheme: this.stadiumTheme,
       subsRemaining: this.subsRemaining,
@@ -1512,6 +1556,7 @@ export class FootballEngine {
     this.replicaRadar = snap.radar;
     this.crowdExcitement = snap.crowdExcitement;
     this.tactic = snap.tactic;
+    this.formation = snap.formation;
     this.subsRemaining = snap.subsRemaining;
     this.shootout = snap.shootout;
     this.shotPower = snap.guestShotPower;
@@ -3978,82 +4023,429 @@ export class FootballEngine {
     }
   }
 
+  /**
+   * Goalkeeper brain, in priority order:
+   *  1. distribution (quick counter when a forward outlet is truly open,
+   *     otherwise carry to the edge of the box and release calmly);
+   *  2. dive recovery (never damped back toward the goal line mid-dive);
+   *  3. shot reaction — read the predicted crossing point, step early,
+   *     dive late; reaction window is the main difficulty lever;
+   *  4. claiming loose balls — crosses, through balls and loose balls
+   *     inside the box when the keeper is clearly first to them;
+   *  5. positioning on the angle bisector, advancing off the line as the
+   *     ball gets farther away, and rushing to close the angle on a clear
+   *     1v1 (but setting for the shot when a defender is engaging).
+   * The home keeper uses a fixed competent profile because difficulty
+   * describes the opponent; online the host simulates both keepers with
+   * this same code, so guest/host fairness is unchanged.
+   */
   private updateGoalkeeperAI(gk: PlayerEntity, dt: number): void {
     const dir = this.getAttackDir(gk.team);
-    const goalX = -dir * (HALF_L - 1.7);
+    const goalLineX = -dir * HALF_L;
+    const depthOf = (x: number): number => (x - goalLineX) * dir;
+    const xAtDepth = (depth: number): number => goalLineX + dir * depth;
 
+    const prof =
+      gk.team === 'home'
+        ? { react: 9.7, advance: 1.02, rushRange: 16.5, brave: 0.05, quickScore: 8.6, hold: 1.05 }
+        : this.difficulty === 'hard'
+          ? { react: 10.7, advance: 1.16, rushRange: 19, brave: 0.16, quickScore: 8.2, hold: 0.9 }
+          : this.difficulty === 'medium'
+            ? { react: 9.0, advance: 1.0, rushRange: 16, brave: 0.02, quickScore: 9.2, hold: 1.1 }
+            : { react: 7.4, advance: 0.84, rushRange: 12.5, brave: -0.18, quickScore: 10.2, hold: 1.35 };
+    const rushSpeed = Math.min(gk.baseSpeed * 1.16, prof.react + 1.2);
+
+    const moveToward = (tx: number, tz: number, maxSpeed: number, lambda = 9): void => {
+      const dx = tx - gk.pos.x;
+      const dz = tz - gk.pos.z;
+      const d = Math.hypot(dx, dz);
+      const sp = d > 0.05 ? Math.min(maxSpeed, d * 4.5) : 0;
+      gk.vel.x = THREE.MathUtils.damp(gk.vel.x, d > 0.05 ? (dx / d) * sp : 0, lambda, dt);
+      gk.vel.z = THREE.MathUtils.damp(gk.vel.z, d > 0.05 ? (dz / d) * sp : 0, lambda, dt);
+    };
+    // Integrate and clamp inside the keeper's territory. Bounds never snap
+    // him back from outside them (e.g. after claiming a wide cross): the
+    // effective bound is the wider of the limit and his current spot, so
+    // he can always move back in but never farther out.
+    const finish = (maxDepth: number, maxAbsZ: number, minDepth = 0.55): void => {
+      const curDepth = depthOf(gk.pos.x);
+      const lo = xAtDepth(Math.min(minDepth, curDepth));
+      const hi = xAtDepth(Math.max(maxDepth, curDepth));
+      gk.pos.x = THREE.MathUtils.clamp(
+        gk.pos.x + gk.vel.x * dt,
+        Math.min(lo, hi),
+        Math.max(lo, hi),
+      );
+      const zBound = Math.max(maxAbsZ, Math.abs(gk.pos.z));
+      gk.pos.z = THREE.MathUtils.clamp(gk.pos.z + gk.vel.z * dt, -zBound, zBound);
+    };
+    const faceBall = (lambda = 9): void => {
+      gk.facing = this.dampAngle(
+        gk.facing,
+        Math.atan2(this.ballPos.x - gk.pos.x, this.ballPos.z - gk.pos.z),
+        lambda,
+        dt,
+      );
+    };
+
+    // 1) Distribution.
     if (this.ballOwner === gk) {
       if (this.aiOwnerId !== gk.id) {
         this.aiOwnerId = gk.id;
         this.aiHoldTime = 0;
       }
       this.aiHoldTime += dt;
-      if (this.kickLockTimer <= 0 && this.aiHoldTime > 0.75) {
-        const outlet = this.chooseAiPass(gk, true);
+      const outlet = this.chooseAiPass(gk, true);
+      const pressure = this.nearestOpponent(gk).dist;
+      const gkDepth = depthOf(gk.pos.x);
+      // A quick release only when the counter is real: a forward mate with
+      // space around him, not just the least-bad pass.
+      const counterOn =
+        outlet !== null &&
+        outlet.score >= prof.quickScore &&
+        (outlet.mate.pos.x - gk.pos.x) * dir > 16 &&
+        this.nearestOpponent(outlet.mate).dist >= 5.5;
+      const holdCap =
+        pressure < 5
+          ? 0.5
+          : gkDepth > PENALTY_BOX_DEPTH
+            ? 0.55
+            : counterOn
+              ? 0.38
+              : prof.hold;
+      if (this.kickLockTimer <= 0 && this.aiHoldTime >= holdCap) {
+        this.aiOwnerId = null;
         if (outlet) {
-          this.performPass(gk, true, outlet.mate);
+          const lofted =
+            outlet.lofted ||
+            (counterOn && outlet.mate.pos.distanceTo(gk.pos) > 17);
+          this.performPass(gk, lofted, outlet.mate);
         } else {
+          // Nobody to hit: clear into the emptier wide channel.
+          const nearest = this.nearestOpponent(gk).opp;
+          const side = nearest && nearest.pos.z > 0 ? -1 : 1;
           this.ballOwner = null;
+          this.lastTouchTeam = gk.team;
+          this.lastTouchPlayer = gk;
+          this.intendedReceiver = null;
+          this.passFlightTimer = 0;
           this.kickLockTimer = 0.35;
-          this.ballVel.set(dir * 25, 9.5, (Math.random() - 0.5) * 10);
+          this.ballVel.set(dir * 26, 10, side * 7.5);
           this.audio.playKick(0.85);
         }
+        gk.vel.multiplyScalar(0.35);
+        return;
       }
+      // Carry toward the edge of the box while the team pushes out;
+      // stay set when a counter release is coming.
+      const carryDepth = Math.min(
+        PENALTY_BOX_DEPTH - 2.4,
+        Math.max(gkDepth, 9.5),
+      );
+      moveToward(xAtDepth(carryDepth), gk.pos.z * 0.55, counterOn ? 1.8 : 4.3, 6);
+      gk.facing = this.dampAngle(
+        gk.facing,
+        dir === 1 ? Math.PI / 2 : -Math.PI / 2,
+        7,
+        dt,
+      );
+      finish(PENALTY_BOX_DEPTH - 1.2, PENALTY_BOX_HALF_W - 2);
       return;
     }
 
-    const targetZ = THREE.MathUtils.clamp(
-      this.ballPos.z * 0.62,
-      -GOAL_WIDTH * 0.44,
-      GOAL_WIDTH * 0.44,
-    );
-    const incomingShot =
-      this.ballVel.x * -dir > 10 && Math.abs(this.ballPos.x - goalX) < 22;
-
-    if (incomingShot && gk.diveTimer <= 0) {
-      const timeToLine = Math.abs((goalX - this.ballPos.x) / (this.ballVel.x || 1));
-      const predZ = THREE.MathUtils.clamp(
-        this.ballPos.z + this.ballVel.z * timeToLine,
-        -GOAL_WIDTH * 0.48,
-        GOAL_WIDTH * 0.48,
-      );
-      const dz = predZ - gk.pos.z;
-      const gkReact =
-        gk.team === 'home'
-          ? 9.8
-          : this.difficulty === 'hard'
-            ? 10.6
-            : this.difficulty === 'medium'
-              ? 8.8
-              : 7.2;
-
-      if (Math.abs(dz) > 1.2 && Math.abs(dz) < 4.5 && timeToLine < 0.52) {
-        gk.diveDir = dz > 0 ? 1 : -1;
-        gk.diveTimer = 0.55;
-        gk.vel.z = gk.diveDir * gkReact * 1.15;
-      } else {
-        gk.vel.z = THREE.MathUtils.clamp(dz * 5.2, -gkReact, gkReact);
-      }
-    } else {
-      gk.vel.x = THREE.MathUtils.damp(gk.vel.x, (goalX - gk.pos.x) * 4.2, 8, dt);
-      gk.vel.z = THREE.MathUtils.damp(gk.vel.z, (targetZ - gk.pos.z) * 5.5, 8, dt);
+    // 2) Dive recovery: keep the dive velocity, decaying, instead of
+    // damping back toward a positioning target mid-flight.
+    if (gk.diveTimer > 0) {
+      gk.vel.z *= Math.pow(0.22, dt);
+      gk.vel.x = THREE.MathUtils.damp(gk.vel.x, 0, 6, dt);
+      finish(PENALTY_BOX_DEPTH, GOAL_WIDTH * 0.8, 0.35);
+      return;
     }
 
-    gk.pos.x = THREE.MathUtils.clamp(gk.pos.x + gk.vel.x * dt, -HALF_L + 0.7, HALF_L - 0.7);
-    gk.pos.z = THREE.MathUtils.clamp(gk.pos.z + gk.vel.z * dt, -GOAL_WIDTH * 0.65, GOAL_WIDTH * 0.65);
-    gk.facing = dir === 1 ? Math.PI / 2 : -Math.PI / 2;
+    const ballDepth = depthOf(this.ballPos.x);
+    const velTowardGoal = -this.ballVel.x * dir;
+    const loose = this.ballOwner === null;
+    const isOpponentPass =
+      this.passFlightTimer > 0 &&
+      this.intendedReceiver !== null &&
+      this.intendedReceiver.team !== gk.team;
+
+    // Predicted crossing of the goal line, for shot reading.
+    let predZAtLine = this.ballPos.z;
+    let predYAtLine = this.ballPos.y;
+    let timeToLine = Infinity;
+    if (loose && velTowardGoal > 4) {
+      timeToLine = Math.max(0, ballDepth) / velTowardGoal;
+      predZAtLine = this.ballPos.z + this.ballVel.z * timeToLine;
+      predYAtLine =
+        this.ballPos.y +
+        this.ballVel.y * timeToLine -
+        0.5 * GRAVITY * timeToLine * timeToLine;
+    }
+    const shotLike =
+      loose &&
+      !isOpponentPass &&
+      this.lastTouchTeam !== gk.team &&
+      velTowardGoal > 13 &&
+      ballDepth < 40 &&
+      Math.abs(predZAtLine) < GOAL_WIDTH / 2 + 0.7 &&
+      predYAtLine < GOAL_HEIGHT + 0.5;
+
+    // 3) Shot reaction.
+    if (shotLike) {
+      const gkDepth = depthOf(gk.pos.x);
+      const timeToPlane = Math.max(0, ballDepth - gkDepth) / velTowardGoal;
+      const predZPlane = THREE.MathUtils.clamp(
+        this.ballPos.z + this.ballVel.z * timeToPlane,
+        -(GOAL_WIDTH / 2 + 0.4),
+        GOAL_WIDTH / 2 + 0.4,
+      );
+      const predYPlane =
+        this.ballPos.y +
+        this.ballVel.y * timeToPlane -
+        0.5 * GRAVITY * timeToPlane * timeToPlane;
+      const dz = predZPlane - gk.pos.z;
+      // Easy keepers start their dive later, so placed shots beat them.
+      const reactWindow = prof.react * 0.052;
+      if (
+        Math.abs(dz) > 1.05 &&
+        Math.abs(dz) <= 4.8 &&
+        timeToPlane <= reactWindow &&
+        predYPlane <= 2.8
+      ) {
+        gk.diveDir = dz > 0 ? 1 : -1;
+        gk.diveTimer = 0.55;
+        gk.vel.z = gk.diveDir * prof.react * 1.18;
+        // Shot already past his plane (rushed out): dive back toward goal.
+        gk.vel.x =
+          ballDepth < gkDepth
+            ? -dir * 3.2
+            : THREE.MathUtils.damp(gk.vel.x, 0, 8, dt);
+      } else if (timeToLine <= reactWindow + 0.2) {
+        // Close-range shot: explosive lateral step toward the crossing.
+        moveToward(gk.pos.x, predZPlane, prof.react, 14);
+      } else {
+        // Long-range shot: shuffle across early, stay big and set.
+        moveToward(
+          xAtDepth(THREE.MathUtils.clamp(gkDepth, 1.0, 3.0)),
+          predZPlane * 0.92,
+          prof.react * 0.62,
+          8,
+        );
+      }
+      faceBall(12);
+      finish(PENALTY_BOX_DEPTH, GOAL_WIDTH / 2 + 1.4, 0.35);
+      return;
+    }
+
+    // 4) Claim loose balls: crosses, through balls, loose balls in the box.
+    if (loose) {
+      const opponentTimeTo = (x: number, z: number): number => {
+        let best = Infinity;
+        for (const o of this.players) {
+          if (o.team === gk.team || o.sentOff) continue;
+          const t = Math.hypot(o.pos.x - x, o.pos.z - z) / (o.baseSpeed * 1.18);
+          if (t < best) best = t;
+        }
+        return best;
+      };
+      const ballSpeed = this.ballVel.length();
+      const distToBall = Math.hypot(
+        this.ballPos.x - gk.pos.x,
+        this.ballPos.z - gk.pos.z,
+      );
+      let claimX: number | null = null;
+      let claimZ = 0;
+
+      if (this.intendedReceiver === gk) {
+        // A back-pass meant for him: come and meet it.
+        claimX = xAtDepth(
+          THREE.MathUtils.clamp(
+            depthOf(this.ballPos.x + this.ballVel.x * 0.25),
+            0.9,
+            PENALTY_BOX_DEPTH,
+          ),
+        );
+        claimZ = THREE.MathUtils.clamp(
+          this.ballPos.z + this.ballVel.z * 0.25,
+          -PENALTY_BOX_HALF_W,
+          PENALTY_BOX_HALF_W,
+        );
+      } else if (
+        this.lastTouchTeam !== gk.team ||
+        (ballSpeed < 8 && distToBall < 7)
+      ) {
+        if (
+          ballSpeed < 7 &&
+          distToBall < prof.rushRange * 0.6 &&
+          ballDepth < PENALTY_BOX_DEPTH + 9 &&
+          opponentTimeTo(this.ballPos.x, this.ballPos.z) * rushSpeed >
+            distToBall + 2.5
+        ) {
+          // Loose ball he is clearly first to: collect it.
+          claimX = this.ballPos.x;
+          claimZ = this.ballPos.z;
+        } else if (this.ballPos.y > 1.45 || this.ballVel.y > 2.5) {
+          // Aerial ball: go to the predicted landing spot inside the box
+          // if he can get there before it drops and before any attacker.
+          const dropTo = 1.35;
+          const disc =
+            this.ballVel.y * this.ballVel.y +
+            2 * GRAVITY * Math.max(0, this.ballPos.y - dropTo);
+          const tLand = (this.ballVel.y + Math.sqrt(disc)) / GRAVITY;
+          const landX = this.ballPos.x + this.ballVel.x * tLand * 0.92;
+          const landZ = this.ballPos.z + this.ballVel.z * tLand * 0.92;
+          const landDepth = depthOf(landX);
+          if (
+            landDepth >= 0.8 &&
+            landDepth <= PENALTY_BOX_DEPTH - 0.5 &&
+            Math.abs(landZ) <= 13.5
+          ) {
+            const gkTime =
+              Math.hypot(landX - gk.pos.x, landZ - gk.pos.z) / rushSpeed;
+            if (
+              gkTime <= tLand + 0.25 + prof.brave &&
+              gkTime <= opponentTimeTo(landX, landZ) + prof.brave
+            ) {
+              claimX = xAtDepth(Math.max(landDepth, 1.1));
+              claimZ = landZ;
+            }
+          }
+        } else if (
+          ballSpeed <= 17 ||
+          (Math.abs(this.ballVel.z) > Math.abs(this.ballVel.x) && ballDepth < 9)
+        ) {
+          // Ground ball (through ball / driven cross / rebound): earliest
+          // intercept point inside the box that he reaches first.
+          for (let t = 0.08; t <= 1.35; t += 0.07) {
+            const px = this.ballPos.x + this.ballVel.x * t * (1 - 0.05 * t);
+            const pz = this.ballPos.z + this.ballVel.z * t * (1 - 0.05 * t);
+            const py =
+              this.ballPos.y +
+              this.ballVel.y * t -
+              0.5 * GRAVITY * t * t;
+            if (py > 2.5) continue;
+            const pDepth = depthOf(px);
+            if (pDepth < 0.7 || pDepth > PENALTY_BOX_DEPTH + 2.2) continue;
+            if (Math.abs(pz) > 15.5) continue;
+            const gkDist = Math.hypot(px - gk.pos.x, pz - gk.pos.z);
+            if (gkDist > rushSpeed * t + 1.15) continue;
+            if (opponentTimeTo(px, pz) < t + prof.brave - 0.1) continue;
+            claimX = xAtDepth(Math.max(pDepth, 0.9));
+            claimZ = pz;
+            break;
+          }
+        }
+      }
+
+      if (claimX !== null) {
+        moveToward(claimX, claimZ, rushSpeed, 10);
+        faceBall(10);
+        finish(PENALTY_BOX_DEPTH + 2.6, PENALTY_BOX_HALF_W, 0.35);
+        return;
+      }
+    }
+
+    // 5) Positioning: on the bisector between the posts as seen from the
+    // ball (ball-to-goal-centre line, shaded toward the near post when the
+    // ball is wide and close), advancing off the line with ball distance.
+    const owner = this.ballOwner;
+    const oppCarrier = owner && owner.team !== gk.team ? owner : null;
+    let advance = THREE.MathUtils.clamp(0.95 + ballDepth * 0.125, 1.15, 8.6);
+    advance *= prof.advance;
+    // Wide ball: stay nearer the line, guard the near post and the cutback.
+    advance *= THREE.MathUtils.clamp(
+      1 - Math.max(0, Math.abs(this.ballPos.z) - 9) * 0.014,
+      0.7,
+      1,
+    );
+    if (owner && owner.team === gk.team) {
+      // Sweeper behind his own attack.
+      advance += ballDepth > 42 ? 1.6 : 0.7;
+    }
+
+    let rushing = false;
+    if (oppCarrier && ballDepth < prof.rushRange && Math.abs(this.ballPos.z) < 17) {
+      let coverDist = Infinity;
+      for (const mate of this.players) {
+        if (mate.team !== gk.team || mate === gk || mate.sentOff) continue;
+        const d = mate.pos.distanceTo(oppCarrier.pos);
+        if (d < coverDist) coverDist = d;
+      }
+      const carrierTowardGoal = -oppCarrier.vel.x * dir;
+      const clearRun =
+        coverDist > 5.2 || (coverDist > 3.6 && carrierTowardGoal > 4);
+      if (clearRun) {
+        // 1v1: close the angle progressively as the carrier approaches.
+        const closeAdvance =
+          THREE.MathUtils.clamp(ballDepth * 0.42, 1.7, 7.6) * prof.advance;
+        advance = Math.max(advance, closeAdvance);
+        rushing =
+          ballDepth < 11 &&
+          Math.hypot(this.ballPos.x - gk.pos.x, this.ballPos.z - gk.pos.z) < 6.5;
+      } else {
+        // A defender is engaging: set for the shot instead of rushing out.
+        advance = Math.min(advance, 3.1);
+      }
+    } else if (oppCarrier && ballDepth < 24 && Math.abs(this.ballPos.z) < 13) {
+      // Shooting range with cover around: do not invite the lob.
+      advance = Math.min(advance, 3.4);
+    }
+    advance = THREE.MathUtils.clamp(advance, 0.95, 10.5);
+
+    const shade =
+      1 +
+      THREE.MathUtils.clamp(Math.abs(this.ballPos.z) / 26, 0, 1) *
+        THREE.MathUtils.clamp((34 - ballDepth) / 22, 0, 1) *
+        0.42;
+    const targetZ = THREE.MathUtils.clamp(
+      ((this.ballPos.z * advance) /
+        (advance + Math.max(ballDepth, 2.5))) *
+        shade,
+      -(GOAL_WIDTH / 2 - 0.45),
+      GOAL_WIDTH / 2 - 0.45,
+    );
+
+    let targetX = xAtDepth(advance);
+    let targetZZ = targetZ;
+    if (rushing) {
+      // Committed smother: attack the ball, staying a touch goal-side.
+      targetX = xAtDepth(Math.max(ballDepth - 0.35, 0.8));
+      targetZZ = this.ballPos.z;
+    }
+    const distTarget = Math.hypot(targetX - gk.pos.x, targetZZ - gk.pos.z);
+    const maxSpeed = rushing
+      ? rushSpeed
+      : distTarget > 7
+        ? rushSpeed * 0.92
+        : distTarget > 3
+          ? prof.react * 0.78
+          : prof.react * 0.6;
+    moveToward(targetX, targetZZ, maxSpeed, rushing ? 10 : 8);
+    faceBall(rushing ? 12 : 8);
+    finish(
+      PENALTY_BOX_DEPTH + 1.5,
+      rushing ? PENALTY_BOX_HALF_W : GOAL_WIDTH / 2 + 2.6,
+    );
   }
 
   private checkBallPickup(p: PlayerEntity): void {
     if (this.kickLockTimer > 0 && p === this.lastTouchPlayer) return;
-    const pickupHeight = p.role === 'GK' ? 2.55 : 1.45;
+    const pickupHeight =
+      p.role === 'GK' ? (p.diveTimer > 0 ? 2.62 : 2.55) : 1.45;
     if (this.ballPos.y > pickupHeight) return;
 
+    const gkReach =
+      p.team === 'home'
+        ? 1.4
+        : this.difficulty === 'hard'
+          ? 1.45
+          : this.difficulty === 'medium'
+            ? 1.35
+            : 1.22;
     const pickupRadius =
       p.role === 'GK'
-        ? p.diveTimer > 0
-          ? 1.75
-          : 1.35
+        ? gkReach + (p.diveTimer > 0 ? 0.42 : 0)
         : p === this.intendedReceiver
           ? 1.28
           : 0.92;
@@ -4096,7 +4488,121 @@ export class FootballEngine {
 
     for (const pl of this.players) pl.offsideFlag = false;
 
-    if (p.role === 'GK' && this.ballVel.length() > 15 && this.lastTouchTeam !== p.team) {
+    if (
+      p.role === 'GK' &&
+      !this.ballOwner &&
+      this.lastTouchTeam !== p.team &&
+      this.ballVel.length() > 8.5
+    ) {
+      // Keeper contact with a loose opponent ball. Classify first: a pass,
+      // cross or through ball is claimed/punched, a genuine on-target shot
+      // is saved (held, parried wide, spilled or tipped over by power and
+      // height), and a shot clearly missing the frame is left to go out.
+      const dir = this.getAttackDir(p.team);
+      const speed = this.ballVel.length();
+      const towardGoal = -this.ballVel.x * dir;
+      const ballDepth = (this.ballPos.x + dir * HALF_L) * dir;
+      const tLine = towardGoal > 4 ? Math.max(0, ballDepth) / towardGoal : Infinity;
+      const predZ =
+        towardGoal > 4 ? this.ballPos.z + this.ballVel.z * tLine : this.ballPos.z;
+      const predY =
+        towardGoal > 4
+          ? this.ballPos.y +
+            this.ballVel.y * tLine -
+            0.5 * GRAVITY * tLine * tLine
+          : this.ballPos.y;
+      const missingBy = Math.max(
+        Math.abs(predZ) - GOAL_WIDTH / 2,
+        predY - GOAL_HEIGHT,
+      );
+      const isPass =
+        this.passFlightTimer > 0 &&
+        this.intendedReceiver !== null &&
+        this.intendedReceiver.team !== p.team;
+      const prof =
+        p.team === 'home'
+          ? { catchBonus: 0.06, leaveMargin: 0.85, parry: 1.0, spill: 0.1 }
+          : this.difficulty === 'hard'
+            ? { catchBonus: 0.11, leaveMargin: 0.55, parry: 1.12, spill: 0.05 }
+            : this.difficulty === 'medium'
+              ? { catchBonus: 0, leaveMargin: 0.95, parry: 1.0, spill: 0.14 }
+              : { catchBonus: -0.11, leaveMargin: 1.6, parry: 0.78, spill: 0.3 };
+
+      // Clearly wide or over, and he has not already committed to a dive:
+      // let it go for the goal kick instead of gifting a corner/rebound.
+      // Weaker keepers judge this worse and intervene more often.
+      if (
+        !isPass &&
+        towardGoal > 11 &&
+        speed > 16 &&
+        ballDepth > 2 &&
+        ballDepth < 40 &&
+        missingBy > prof.leaveMargin &&
+        p.diveTimer <= 0
+      ) {
+        return;
+      }
+
+      const isShot =
+        !isPass &&
+        towardGoal > 8 &&
+        speed > 11.5 &&
+        ballDepth < 40 &&
+        missingBy <= 0.85;
+      const side =
+        Math.abs(this.ballPos.z) > 0.8
+          ? Math.sign(this.ballPos.z)
+          : p.diveDir !== 0
+            ? p.diveDir
+            : this.nearestOpponent(p).opp &&
+                this.nearestOpponent(p).opp!.pos.z > 0
+              ? -1
+              : 1;
+      const height = this.ballPos.y;
+
+      const settleTouch = (caught: boolean): void => {
+        this.lastTouchTeam = p.team;
+        this.lastTouchPlayer = p;
+        this.intendedReceiver = null;
+        this.passFlightTimer = 0;
+        this.kickLockTimer = caught ? 0.45 : 0.3;
+        if (caught) this.aiOwnerId = null;
+      };
+
+      if (!isShot) {
+        // Cross / through ball / rebound: claim it, unless it is a driven
+        // wide shot (parry it away) or a high ball in traffic (punch).
+        const crowded = this.nearestOpponent(p).dist < 2.6;
+        const wideDrivenShot =
+          !isPass && towardGoal > 9 && speed > 21 && missingBy > 0;
+        const punch =
+          height > 1.7 &&
+          (speed > 19 || crowded) &&
+          Math.random() < (p.team === 'home' || this.difficulty !== 'easy' ? 0.5 : 0.32);
+        if (wideDrivenShot || punch) {
+          this.ballOwner = null;
+          if (punch && !wideDrivenShot) {
+            this.ballVel.set(dir * 9, 5.5, side * 11);
+          } else {
+            this.ballVel.set(
+              dir * (6 + speed * 0.1) * prof.parry,
+              4.2,
+              side * (10.5 + speed * 0.13) * prof.parry,
+            );
+          }
+          this.audio.playKick(0.7);
+          settleTouch(false);
+          return;
+        }
+        this.ballOwner = p;
+        this.ballVel.set(0, 0, 0);
+        p.vel.multiplyScalar(0.4);
+        settleTouch(true);
+        return;
+      }
+
+      // Genuine save. Holding depends on power, height and how close to
+      // his body the shot arrives; full-stretch dives are harder to hold.
       const gkStats = p.team === 'home' ? this.homeStats : this.awayStats;
       gkStats.saves++;
       this.audio.playKick(0.8);
@@ -4110,27 +4616,73 @@ export class FootballEngine {
         gkName,
         ar ? `تصدٍ رائع من الحارس ${gkName}!` : `Superb save by ${gkName}!`,
       );
-      this.commentator.announce('save', { player: gkName });
-      this.showBanner(
-        ar ? 'تصدي مذهل!' : 'WHAT A SAVE!',
-        ar ? `الحارس ${gkName} ينقذ المرمى` : `${gkName} denies the strike!`,
-        'sky',
-        1.8,
-      );
-
-      if (Math.random() < 0.55) {
-        this.ballOwner = p;
-        this.kickLockTimer = 0.45;
-      } else {
-        const parryDir = this.getAttackDir(p.team);
-        this.ballOwner = null;
-        this.kickLockTimer = 0.28;
-        this.ballVel.set(parryDir * 11.5, 4.5, (Math.random() > 0.5 ? 1 : -1) * 9.5);
+      const headline = p.diveTimer > 0 || speed >= 22 || height > 1.95;
+      if (headline) {
+        this.commentator.announce('save', { player: gkName });
+        this.showBanner(
+          ar ? 'تصدي مذهل!' : 'WHAT A SAVE!',
+          ar ? `الحارس ${gkName} ينقذ المرمى` : `${gkName} denies the strike!`,
+          'sky',
+          1.8,
+        );
       }
-      this.lastTouchTeam = p.team;
-      this.lastTouchPlayer = p;
-      this.intendedReceiver = null;
-      this.passFlightTimer = 0;
+
+      let catchChance =
+        speed < 17
+          ? 0.92
+          : speed < 21
+            ? 0.72
+            : speed < 25
+              ? 0.45
+              : speed < 29
+                ? 0.24
+                : 0.1;
+      catchChance += dist < 0.55 ? 0.22 : dist < 0.95 ? 0.05 : -0.18;
+      catchChance +=
+        height >= 0.45 && height <= 1.7
+          ? 0.12
+          : height > 2.1
+            ? -0.22
+            : height < 0.45
+              ? -0.08
+              : 0;
+      catchChance += prof.catchBonus;
+      if (p.diveTimer > 0) catchChance -= 0.12;
+      catchChance = THREE.MathUtils.clamp(catchChance, 0.03, 0.96);
+
+      if (Math.random() < catchChance) {
+        this.ballOwner = p;
+        this.ballVel.set(0, 0, 0);
+        p.vel.multiplyScalar(0.35);
+        settleTouch(true);
+        return;
+      }
+
+      this.ballOwner = null;
+      if (height > 1.95 && speed > 18 && ballDepth <= 5.2) {
+        // Tip it over the bar: up and behind, conceding the corner rather
+        // than dropping a rebound in the six-yard box. The lift is solved
+        // from his depth so the ball is still above the bar at the line.
+        const tOver = Math.max(ballDepth, 0.6) / 6;
+        const liftOver = THREE.MathUtils.clamp(
+          (GOAL_HEIGHT + 0.55 - height + 0.5 * GRAVITY * tOver * tOver) / tOver,
+          6.5,
+          12,
+        );
+        this.ballVel.set(-dir * 6, liftOver, side * 2.6);
+      } else if (height < 0.8 && Math.random() < prof.spill) {
+        // Low shot spilled in front — the rebound chance weaker keepers give.
+        this.ballVel.set(dir * 5.5, 1.3, side * 4.5);
+      } else {
+        // Parry wide and away from the rebound zone; quality (distance and
+        // width) scales with the keeper.
+        this.ballVel.set(
+          dir * (6 + speed * 0.1) * prof.parry,
+          height < 0.6 ? 2.4 : 4.4,
+          side * (10.5 + speed * 0.13) * prof.parry,
+        );
+      }
+      settleTouch(false);
       return;
     }
 
@@ -4157,6 +4709,7 @@ export class FootballEngine {
 
     if (!this.ballOwner || this.ballOwner.team !== p.team) {
       const firstTouch = p === this.intendedReceiver && this.ballVel.length() > 16;
+      if (p.role === 'GK') this.aiOwnerId = null;
       this.ballOwner = p;
       this.lastTouchTeam = p.team;
       this.lastTouchPlayer = p;
@@ -4413,6 +4966,8 @@ export class FootballEngine {
             (pl) => pl.team === scoringTeam && pl.role === 'ST' && !pl.sentOff,
           ) ?? null);
     this.celebrationSecondBurstDone = false;
+    // Rotate celebration styles goal by goal: jump, knee-slide, spin, dance.
+    this.celebrationStyle = ((this.homeStats.goals + this.awayStats.goals) % 4) as 0 | 1 | 2 | 3;
     this.lastTouchTeam = scoringTeam;
     this.resetPossessionTracking();
     this.celebrationTeam = scoringTeam;
@@ -4596,6 +5151,10 @@ export class FootballEngine {
         diveDir: p.diveDir,
         diveTimer: p.diveTimer,
         celebrating,
+        celebrationStyle:
+          p === this.celebrationScorer
+            ? this.celebrationStyle
+            : (((this.celebrationStyle + p.number) % 4) as 0 | 1 | 2 | 3),
         throwInPose,
         elapsed: this.elapsed,
       });
@@ -4819,6 +5378,7 @@ export class FootballEngine {
       shotPower: this.shotPower,
       skillCooldown,
       tactic: this.tactic,
+      formation: this.formation,
       weather: this.weather,
       stadiumTheme: this.stadiumTheme,
       isReplay: this.phase === 'goal_replay',

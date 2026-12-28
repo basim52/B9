@@ -24,6 +24,59 @@ export const WEATHER_TYPES: readonly WeatherType[] = ['clear', 'rain', 'fog', 's
 
 export type TacticMode = 'attacking' | 'balanced' | 'defensive';
 
+/**
+ * Team formation for 7v7 (GK + 6 outfielders). The digits are the
+ * outfield lines from defence to attack and always sum to 6:
+ * e.g. '2-3-1' = 2 defenders, 3 midfielders, 1 striker.
+ */
+export type FormationId = '2-2-2' | '2-3-1' | '3-2-1' | '2-1-3';
+
+export interface FormationDef {
+  id: FormationId;
+  name: string;
+  nameEn: string;
+  desc: string;
+  descEn: string;
+}
+
+/** All selectable formations, in UI order. */
+export const FORMATIONS: readonly FormationDef[] = [
+  {
+    id: '2-2-2',
+    name: 'متوازنة',
+    nameEn: 'Balanced',
+    desc: 'توازن بين الدفاع والهجوم، مناسبة لكل المباريات',
+    descEn: 'Even split between defence and attack, suits any match',
+  },
+  {
+    id: '2-3-1',
+    name: 'سيطرة وسط',
+    nameEn: 'Midfield Control',
+    desc: 'ثلاثة في الوسط للاستحواذ وبناء اللعب بهدوء',
+    descEn: 'Three in midfield to keep the ball and build patiently',
+  },
+  {
+    id: '3-2-1',
+    name: 'دفاعية',
+    nameEn: 'Defensive',
+    desc: 'ثلاثة مدافعين لحماية المرمى واللعب على المرتدات',
+    descEn: 'Three defenders to protect the goal and counter-attack',
+  },
+  {
+    id: '2-1-3',
+    name: 'هجومية',
+    nameEn: 'Attacking',
+    desc: 'ثلاثة مهاجمين لضغط عالٍ وفرص أكثر أمام المرمى',
+    descEn: 'Three forwards for a high press and more chances',
+  },
+];
+
+export const DEFAULT_FORMATION: FormationId = '2-2-2';
+
+export function isFormationId(value: unknown): value is FormationId {
+  return FORMATIONS.some((f) => f.id === value);
+}
+
 export type DifficultyLevel = 'easy' | 'medium' | 'hard';
 
 export type MatchPhase =
@@ -394,6 +447,7 @@ export interface GameHudSnapshot {
   shotPower: number; // 0..1
   skillCooldown: number; // 0..1 (0 = ready)
   tactic: TacticMode;
+  formation: FormationId;
   weather: WeatherType;
   stadiumTheme: StadiumTheme;
   isReplay: boolean;

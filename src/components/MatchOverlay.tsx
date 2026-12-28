@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -56,7 +56,10 @@ import {
   ClubKit,
   CLUBS,
   CustomClubConfig,
+  DEFAULT_FORMATION,
   DifficultyLevel,
+  FORMATIONS,
+  FormationId,
   GameHudSnapshot,
   Language,
   LeaderboardEntry,
@@ -94,6 +97,7 @@ interface MatchOverlayProps {
     halfMinutes: 2 | 3 | 5,
     opts?: {
       isKnockout?: boolean;
+      formation?: FormationId;
       weather?: WeatherType;
       stadiumTheme?: StadiumTheme;
       context?: MatchContext;
@@ -174,6 +178,17 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
     CLUBS.find((c) => c.id !== (profile.selectedClubId || CLUBS[0].id))?.id || CLUBS[2].id,
   );
   const [difficulty, setDifficulty] = useState<DifficultyLevel>(profile.difficulty);
+  const [formation, setFormation] = useState<FormationId>(hud.formation ?? DEFAULT_FORMATION);
+  // Returning to the lobby after a match: start from the formation last
+  // used in play (it may have been changed mid-match from the HUD panel),
+  // without fighting the player's own lobby selection while in the menu.
+  const prevPhaseRef = useRef(hud.phase);
+  useEffect(() => {
+    if (hud.phase === 'menu' && prevPhaseRef.current !== 'menu') {
+      setFormation(hud.formation ?? DEFAULT_FORMATION);
+    }
+    prevPhaseRef.current = hud.phase;
+  }, [hud.phase, hud.formation]);
   const [halfMinutes, setHalfMinutes] = useState<2 | 3 | 5>(profile.preferredHalfMinutes);
   const [managerInput, setManagerInput] = useState<string>(profile.managerName);
   const [customDraft, setCustomDraft] = useState<CustomClubConfig>(profile.customClub);
@@ -194,6 +209,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
     };
     onUpdateProfile(updated);
     onStartMatch(selectedHome, selectedAway, difficulty, halfMinutes, {
+      formation,
       isKnockout: false,
       weather: hud.weather,
       stadiumTheme: hud.stadiumTheme,
@@ -226,6 +242,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
     const homeBase = CLUBS.find((c) => c.id === profile.tournament?.playerClubId) || baseHome;
     const effectiveHome = buildEffectiveHomeClub(homeBase, profile.customClub, profile.upgrades, profile.playerStars);
     onStartMatch(effectiveHome, opp, difficulty, halfMinutes, {
+      formation,
       isKnockout: true,
       weather: hud.weather,
       stadiumTheme: hud.stadiumTheme,
@@ -240,6 +257,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
       : getLeagueClubKit(league.playerClubId);
     const opponent = getLeagueClubKit(getLeagueOpponentId(league, fixture));
     onStartMatch(effectiveHome, opponent, difficulty, halfMinutes, {
+      formation,
       isKnockout: false,
       weather: hud.weather,
       stadiumTheme: hud.stadiumTheme,
@@ -256,6 +274,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
     }
     const opponent = CLUBS.find((c) => c.id === daily.opponentId) || selectedAway;
     onStartMatch(selectedHome, opponent, daily.difficulty, halfMinutes, {
+      formation,
       isKnockout: false,
       weather: hud.weather,
       stadiumTheme: hud.stadiumTheme,
@@ -676,6 +695,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                     type="button"
                     onClick={() =>
                       onStartMatch(hud.homeClub, hud.awayClub, difficulty, halfMinutes, {
+                        formation,
                         isKnockout: false,
                         weather: hud.weather,
                         stadiumTheme: hud.stadiumTheme,
@@ -1122,6 +1142,41 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              {/* Formation picker (7v7: GK + 6, digits sum to 6) */}
+              <div className="border-t border-white/10 pt-4">
+                <div className="mb-1.5 text-xs font-semibold text-slate-400">
+                  {t.formationLabel}
+                </div>
+                <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                  {FORMATIONS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFormation(f.id)}
+                      aria-pressed={formation === f.id}
+                      className={`rounded-lg border p-2.5 text-start transition-colors ${
+                        formation === f.id
+                          ? 'border-emerald-400 bg-emerald-950/40'
+                          : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      <span
+                        dir="ltr"
+                        className="font-scoreboard block text-base font-extrabold leading-tight text-white"
+                      >
+                        {f.id}
+                      </span>
+                      <span className="mt-0.5 block text-xs font-bold text-emerald-300">
+                        {lang === 'ar' ? f.name : f.nameEn}
+                      </span>
+                      <span className="mt-0.5 block text-[11px] leading-snug text-slate-400">
+                        {lang === 'ar' ? f.desc : f.descEn}
+                      </span>
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -1693,7 +1748,12 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                           {t.squadTitle} {getClubName(selectedHome, lang)}
                         </span>
                       </h3>
-                      <span className="text-xs text-slate-400">{t.formation}</span>
+                      <span className="text-xs text-slate-400">
+                        {t.formationLabel}{' '}
+                        <span dir="ltr" className="font-scoreboard font-bold text-slate-200">
+                          {formation}
+                        </span>
+                      </span>
                     </div>
                     <div className="divide-y divide-white/10 rounded-lg border border-white/10 bg-black/25 text-xs">
                       {selectedHome.roster.map((player) => (

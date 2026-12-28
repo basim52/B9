@@ -237,47 +237,135 @@ export function createBallTexture(maxAnisotropy: number): THREE.CanvasTexture {
   return texture;
 }
 
+/**
+ * Jersey fabric wrapped around the chest cylinder. UV layout (playerMesh
+ * leaves the chest unrotated): u=0 / u=1 seam = front centre (+Z),
+ * u=0.25 / u=0.75 = the two sides, u=0.5 = back centre (-Z). So the big
+ * number and B9 mark go at u=0.5 (back), the crest and small number flank
+ * the front seam, and the side stripes sit under the arms. Canvas top is
+ * the collar (flipY), canvas bottom is the hem.
+ */
 export function createJerseyTexture(
   primaryColor: string,
   secondaryColor: string,
   jerseyNumber: number,
   maxAnisotropy: number,
 ): THREE.CanvasTexture {
-  const w = 192;
-  const h = 192;
+  const w = 256;
+  const h = 256;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+  const num = String(jerseyNumber);
 
   // Primary fabric fill
   ctx.fillStyle = primaryColor;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle vertical jacquard athletic stripes
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  for (let x = 0; x < w; x += 24) {
-    ctx.fillRect(x, 0, 10, h);
+  // Subtle vertical jacquard athletic pinstripes
+  ctx.fillStyle = 'rgba(255,255,255,0.07)';
+  for (let x = 0; x < w; x += 32) {
+    ctx.fillRect(x, 0, 13, h);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.05)';
+  for (let x = 16; x < w; x += 32) {
+    ctx.fillRect(x, 0, 7, h);
   }
 
-  // Collar band at top
-  ctx.fillStyle = secondaryColor;
-  ctx.fillRect(0, 0, w, 14);
+  // Soft cylindrical shading: darker at the sides, lit front and back,
+  // so the torso reads as a rounded chest rather than a flat tube.
+  const shade = ctx.createLinearGradient(0, 0, w, 0);
+  shade.addColorStop(0, 'rgba(0,0,0,0)');
+  shade.addColorStop(0.25, 'rgba(0,0,0,0.2)');
+  shade.addColorStop(0.5, 'rgba(0,0,0,0)');
+  shade.addColorStop(0.75, 'rgba(0,0,0,0.2)');
+  shade.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, w, h);
 
-  // Side accent stripes
-  ctx.fillRect(0, 14, 9, h - 14);
-  ctx.fillRect(w - 9, 14, 9, h - 14);
+  // Side accent stripes under each arm (u=0.25 and u=0.75), edged in white.
+  for (const cx of [w * 0.25, w * 0.75]) {
+    ctx.fillStyle = 'rgba(248,250,252,0.9)';
+    ctx.fillRect(cx - 14, 0, 28, h);
+    ctx.fillStyle = secondaryColor;
+    ctx.fillRect(cx - 10, 0, 20, h);
+  }
 
-  // Crisp jersey number on back (around u=0.5)
+  // Collar band at the top with a white pinline under it.
   ctx.fillStyle = secondaryColor;
-  ctx.font = '800 82px "Cairo", sans-serif';
+  ctx.fillRect(0, 0, w, 18);
+  ctx.fillStyle = 'rgba(248,250,252,0.92)';
+  ctx.fillRect(0, 18, w, 4);
+  ctx.fillStyle = secondaryColor;
+  ctx.fillRect(0, 26, w, 5);
+
+  // Hem band at the bottom, mirroring the collar.
+  ctx.fillRect(0, h - 14, w, 14);
+  ctx.fillStyle = 'rgba(248,250,252,0.92)';
+  ctx.fillRect(0, h - 18, w, 4);
+
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(jerseyNumber), w * 0.5, h * 0.52);
+
+  const drawNumber = (x: number, y: number, fontPx: number) => {
+    ctx.font = `800 ${fontPx}px "Cairo", sans-serif`;
+    // Dark outline first so light-on-dark and dark-on-light both stay crisp.
+    ctx.lineWidth = Math.max(4, fontPx * 0.09);
+    ctx.strokeStyle = 'rgba(2,6,23,0.55)';
+    ctx.strokeText(num, x, y);
+    ctx.fillStyle = secondaryColor;
+    ctx.fillText(num, x, y);
+  };
+
+  // Back (u=0.5): B9 mark above a big outlined number.
+  ctx.font = '800 30px "Cairo", sans-serif';
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(2,6,23,0.45)';
+  ctx.strokeText('B9', w * 0.5, 66);
+  ctx.fillStyle = secondaryColor;
+  ctx.fillText('B9', w * 0.5, 66);
+  drawNumber(w * 0.5, 152, 118);
+
+  // Front crest on the player's left chest (u≈0.10): shield in the
+  // primary colour edged in the secondary colour, with a B9 inside.
+  const crestX = w * 0.1;
+  const crestY = 92;
+  ctx.beginPath();
+  ctx.moveTo(crestX - 17, crestY - 20);
+  ctx.lineTo(crestX + 17, crestY - 20);
+  ctx.lineTo(crestX + 17, crestY + 4);
+  ctx.quadraticCurveTo(crestX + 17, crestY + 18, crestX, crestY + 24);
+  ctx.quadraticCurveTo(crestX - 17, crestY + 18, crestX - 17, crestY + 4);
+  ctx.closePath();
+  // Primary-coloured shield edged in the secondary colour, so the B9 inside
+  // (drawn in the secondary colour) never sits on a same-coloured ground.
+  ctx.fillStyle = primaryColor;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = secondaryColor;
+  ctx.stroke();
+  ctx.font = '800 16px "Cairo", sans-serif';
+  ctx.fillStyle = secondaryColor;
+  ctx.fillText('B9', crestX, crestY - 1);
+
+  // Front small number on the opposite chest (u≈0.90).
+  drawNumber(w * 0.9, 92, 42);
+
+  // Front sponsor mark centred on the seam: drawn at both canvas edges so
+  // the two halves join into one word across the chest.
+  ctx.font = '800 34px "Cairo", sans-serif';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = 'rgba(2,6,23,0.45)';
+  ctx.fillStyle = secondaryColor;
+  for (const x of [0, w]) {
+    ctx.strokeText('B9', x, 140);
+    ctx.fillText('B9', x, 140);
+  }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = Math.min(maxAnisotropy, 4);
+  texture.anisotropy = Math.min(maxAnisotropy, 8);
   texture.needsUpdate = true;
   return texture;
 }

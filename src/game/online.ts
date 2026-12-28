@@ -23,6 +23,7 @@
  */
 import type {
   DifficultyLevel,
+  FormationId,
   Language,
   MatchEvent,
   MatchPhase,
@@ -34,6 +35,7 @@ import type {
   TeamSide,
   WeatherType,
 } from './types';
+import { isFormationId } from './types';
 
 // ---------------------------------------------------------------------------
 // Protocol
@@ -107,6 +109,7 @@ export interface OnlineSnapshot {
   radar: RadarDot[];
   crowdExcitement: number;
   tactic: TacticMode;
+  formation: FormationId;
   weather: WeatherType;
   stadiumTheme: StadiumTheme;
   subsRemaining: number;
@@ -460,6 +463,7 @@ function parseSnapshot(raw: unknown): OnlineSnapshot | null {
     radar,
     crowdExcitement: num(s.crowdExcitement, 0, 1, 0.2),
     tactic: s.tactic === 'attacking' || s.tactic === 'defensive' ? s.tactic : 'balanced',
+    formation: isFormationId(s.formation) ? s.formation : '2-2-2',
     weather: s.weather === 'rain' ? 'rain' : 'clear',
     stadiumTheme: s.stadiumTheme === 'desert' || s.stadiumTheme === 'classic'
       ? s.stadiumTheme

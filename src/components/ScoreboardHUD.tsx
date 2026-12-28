@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   BookOpen,
@@ -28,6 +28,9 @@ import {
 import { getClubName, getClubShort, getPlayerName, getRoleLabel, UI_TEXT } from '../game/i18n';
 import {
   CameraMode,
+  DEFAULT_FORMATION,
+  FORMATIONS,
+  FormationId,
   GameHudSnapshot,
   Language,
   StadiumLighting,
@@ -51,6 +54,7 @@ interface ScoreboardHUDProps {
   onLightingChange: (mode: StadiumLighting) => void;
   onWeatherChange: (weather: WeatherType) => void;
   onTacticChange: (tactic: TacticMode) => void;
+  onFormationChange: (formation: FormationId) => void;
   onSubstitute: (outPlayerId: string, benchIndex: number) => void;
   onSkipReplay: () => void;
   onTogglePause: () => void;
@@ -80,6 +84,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
   onLightingChange,
   onWeatherChange,
   onTacticChange,
+  onFormationChange,
   onSubstitute,
   onSkipReplay,
   onTogglePause,
@@ -95,6 +100,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
   onVirtualSprint,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [camPanelOpen, setCamPanelOpen] = useState(false);
   const [confirmExit, setConfirmExit] = useState(false);
   const [sprinting, setSprinting] = useState(false);
   const [subsOpen, setSubsOpen] = useState(false);
@@ -114,6 +120,23 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
     { id: 'balanced', label: t.tacticBalanced },
     { id: 'defensive', label: t.tacticDefense },
   ];
+
+  // Fall back until the engine snapshot carries the live formation.
+  const currentFormation: FormationId = hud.formation ?? DEFAULT_FORMATION;
+  const currentFormationDef =
+    FORMATIONS.find((f) => f.id === currentFormation) ?? FORMATIONS[0];
+  const currentCameraLabel =
+    cameraOptions.find((c) => c.id === hud.cameraMode)?.label ?? t.camBroadcast;
+
+  // Esc closes the camera/formation panel without pausing play.
+  useEffect(() => {
+    if (!camPanelOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') setCamPanelOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [camPanelOpen]);
 
   const halfLabel = hud.half === 1 ? t.half1 : t.half2;
   const baseLimit = hud.half === 1 ? 45 : 90;
@@ -229,7 +252,36 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
 
           {/* Live Tactics + Subs + Weather + Utility Controls */}
           <div className="hud-controls pointer-events-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {/* Live Tactics Switcher (hidden during shootout) */}
+            {/* Camera + formation + tactic panel toggle: always visible,
+                including portrait/landscape phones where the bottom dock
+                (the old camera switcher) is hidden. */}
+            <button
+              type="button"
+              onClick={() => setCamPanelOpen((open) => !open)}
+              aria-expanded={camPanelOpen}
+              aria-label={t.camPanelTitle}
+              title={t.camPanelTitle}
+              className={`flex h-10 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                camPanelOpen
+                  ? 'border-emerald-400/60 bg-emerald-950/90 text-emerald-200'
+                  : 'border-white/15 bg-[#0a1220]/94 text-slate-100 hover:bg-[#132038]'
+              }`}
+            >
+              <Camera className="h-4 w-4 text-emerald-400" />
+              <span>{currentCameraLabel}</span>
+              <span aria-hidden="true" className="text-slate-500">·</span>
+              <span dir="ltr" className="font-scoreboard text-emerald-300">
+                {currentFormation}
+              </span>
+              {camPanelOpen ? (
+                <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              )}
+            </button>
+
+            {/* Live Tactics Switcher (hidden during shootout; also in the
+                camera panel, and folded away on short landscape phones) */}
             {!isShootout && (
               <div className="hud-tactics hidden items-center gap-0.5 rounded-lg border border-white/15 bg-[#0a1220]/94 p-1 md:flex">
                 {tacticOptions.map((tac) => (
@@ -367,6 +419,109 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               <Mic className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
               <span className="truncate sm:whitespace-normal">{hud.commentaryText}</span>
             </div>
+          </div>
+        )}
+
+        {/* Camera / formation / tactic panel: small sheet under the top
+            bar at the inline-end side, so the pitch stays visible and
+            play is never blocked. Closes via X, the toggle, or Esc. */}
+        {camPanelOpen && (
+          <div
+            role="dialog"
+            aria-label={t.camPanelTitle}
+            className="hud-cam-panel pointer-events-auto fixed end-3 top-[7.5rem] z-40 max-h-[calc(100dvh-8.5rem)] w-[min(19rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-white/15 bg-[#0a1220]/96 p-3 shadow-2xl sm:top-[4.25rem]"
+          >
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-extrabold text-white">
+                <Camera className="h-4 w-4 text-emerald-400" />
+                {t.camPanelTitle}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCamPanelOpen(false)}
+                aria-label={t.closePanel}
+                title={t.closePanel}
+                className="flex h-7 w-7 items-center justify-center rounded-md bg-white/10 text-slate-200 hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-2.5 text-[11px] font-bold text-slate-400">{t.cameraLabel}</div>
+            <div className="mt-1 grid grid-cols-4 gap-1 rounded-lg bg-black/40 p-1">
+              {cameraOptions.map((cam) => (
+                <button
+                  key={cam.id}
+                  type="button"
+                  onClick={() => onCameraChange(cam.id)}
+                  aria-pressed={hud.cameraMode === cam.id}
+                  className={`rounded-md px-1 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                    hud.cameraMode === cam.id
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {cam.label}
+                </button>
+              ))}
+            </div>
+
+            {!isShootout && (
+              <>
+                <div className="mt-3 text-[11px] font-bold text-slate-400">
+                  {t.formationLabel}
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-1.5">
+                  {FORMATIONS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => onFormationChange(f.id)}
+                      aria-pressed={currentFormation === f.id}
+                      title={lang === 'ar' ? f.desc : f.descEn}
+                      className={`rounded-lg border px-2 py-1.5 text-start transition-colors ${
+                        currentFormation === f.id
+                          ? 'border-emerald-400 bg-emerald-950/60 text-white'
+                          : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      <span dir="ltr" className="font-scoreboard block text-sm font-extrabold leading-tight">
+                        {f.id}
+                      </span>
+                      <span className="block text-[11px] font-semibold leading-tight">
+                        {lang === 'ar' ? f.name : f.nameEn}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[11px] leading-snug text-slate-400">
+                  {lang === 'ar' ? currentFormationDef.desc : currentFormationDef.descEn}
+                </p>
+
+                <div className="mt-3 text-[11px] font-bold text-slate-400">{t.tacticLabel}</div>
+                <div className="mt-1 grid grid-cols-3 gap-1 rounded-lg bg-black/40 p-1">
+                  {tacticOptions.map((tac) => (
+                    <button
+                      key={tac.id}
+                      type="button"
+                      onClick={() => onTacticChange(tac.id)}
+                      aria-pressed={hud.tactic === tac.id}
+                      className={`rounded-md px-1 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                        hud.tactic === tac.id
+                          ? tac.id === 'attacking'
+                            ? 'bg-rose-600 text-white'
+                            : tac.id === 'defensive'
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-emerald-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {tac.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>
