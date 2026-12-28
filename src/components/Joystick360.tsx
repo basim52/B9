@@ -1,4 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
+import { shapeStickInput } from '../game/stick';
 
 interface Joystick360Props {
   onChange: (x: number, z: number) => void;
@@ -19,7 +20,7 @@ export const Joystick360: React.FC<Joystick360Props> = ({ onChange, size = 132 }
     active: false,
   });
 
-  const maxRadius = size * 0.36;
+  const maxRadius = size * 0.42;
 
   const updateFromPointer = useCallback(
     (clientX: number, clientY: number) => {
@@ -40,12 +41,8 @@ export const Joystick360: React.FC<Joystick360Props> = ({ onChange, size = 132 }
 
       setKnob({ x: kx, y: ky, active: true });
 
-      const norm = clampedDist / maxRadius;
-      if (norm < 0.08) {
-        onChange(0, 0);
-      } else {
-        onChange(kx / maxRadius, ky / maxRadius);
-      }
+      const shaped = shapeStickInput(kx / maxRadius, ky / maxRadius);
+      onChange(shaped.x, shaped.z);
     },
     [maxRadius, onChange],
   );
@@ -72,7 +69,9 @@ export const Joystick360: React.FC<Joystick360Props> = ({ onChange, size = 132 }
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerId.current !== e.pointerId) return;
     e.preventDefault();
-    updateFromPointer(e.clientX, e.clientY);
+    const coalesced = e.nativeEvent.getCoalescedEvents?.();
+    const last = coalesced && coalesced.length > 0 ? coalesced[coalesced.length - 1] : e;
+    updateFromPointer(last.clientX, last.clientY);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {

@@ -36,3 +36,35 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Short landscape phones (e.g. 844x390): fold secondary controls,
+   shrink the top bar, move event banner to a small side chip, and
+   scale gamepad zones so the pitch and players stay visible. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .hud-top { gap: 4px; padding: 6px 10px 0; }
+  .hud-scorebug { padding: 4px 10px; gap: 8px; }
+  .hud-controls { gap: 4px; flex-wrap: nowrap; }
+  .hud-controls > button { height: 32px; padding-inline: 8px; font-size: 11px; }
+  .hud-secondary { display: none !important; }
+  .hud-tactics { padding: 2px; }
+  .hud-tactics button { padding: 3px 7px; font-size: 10px; }
+  .hud-commentary > div { padding: 3px 10px; font-size: 11px; max-width: 420px; }
+  .hud-banner {
+    position: fixed;
+    inset-inline-start: 10px;
+    top: 52px;
+    margin: 0;
+    padding: 0;
+    align-items: flex-start;
+    text-align: start;
+    max-width: 300px;
+    z-index: 30;
+  }
+  .hud-banner > div:first-child { padding: 6px 12px; }
+  .hud-banner > div:first-child > div:first-child { font-size: 16px; line-height: 1.25; }
+  .hud-banner > div:first-child > div:nth-child(2) { font-size: 11px; }
+  .hud-dock { display: none !important; }
+  .hud-bottom { padding: 0 14px 10px; }
+  .hud-joystick { transform: scale(0.78); transform-origin: bottom left; }
+  .hud-actions { transform: scale(0.8); transform-origin: bottom right; }
+}

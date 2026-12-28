@@ -2495,13 +2495,13 @@ export class FootballEngine {
   private getAimVector(p: PlayerEntity): THREE.Vector3 {
     if (this.onlineRole === 'host' && p === this.remoteControlled) {
       const m = this.getRemoteMoveDir();
-      if (Math.hypot(m.x, m.z) > 0.15) {
+      if (Math.hypot(m.x, m.z) > 0.1) {
         return _v2.set(m.x, 0, m.z).normalize();
       }
     }
     if (p.team === 'home' && p === this.controlledPlayer) {
       const m = this.getHumanMoveDir();
-      if (Math.hypot(m.x, m.z) > 0.15) {
+      if (Math.hypot(m.x, m.z) > 0.1) {
         return _v2.set(m.x, 0, m.z).normalize();
       }
     }
@@ -2511,11 +2511,11 @@ export class FootballEngine {
   private getPassAim(p: PlayerEntity): THREE.Vector3 {
     if (this.onlineRole === 'host' && p === this.remoteControlled) {
       const m = this.getRemoteMoveDir();
-      if (Math.hypot(m.x, m.z) > 0.15) return _v2.set(m.x, 0, m.z).normalize();
+      if (Math.hypot(m.x, m.z) > 0.1) return _v2.set(m.x, 0, m.z).normalize();
     }
     if (p.team === 'home' && p === this.controlledPlayer) {
       const m = this.getHumanMoveDir();
-      if (Math.hypot(m.x, m.z) > 0.15) return _v2.set(m.x, 0, m.z).normalize();
+      if (Math.hypot(m.x, m.z) > 0.1) return _v2.set(m.x, 0, m.z).normalize();
     }
     const dir = this.getAttackDir(p.team);
     return _v2.set(dir, 0, -p.pos.z * 0.012).normalize();
@@ -2533,9 +2533,9 @@ export class FootballEngine {
       if (dist < 2.2 || dist > 48) continue;
 
       const dot = (dx * aimDir.x + dz * aimDir.z) / dist;
-      if (dot < 0.15) continue;
+      if (dot < -0.25) continue;
 
-      const score = dot * 3.0 - dist * 0.032 + (mate.role === 'GK' ? -0.9 : 0);
+      const score = dot * 4.2 - dist * 0.02 + (mate.role === 'GK' ? -0.9 : 0);
       if (score > bestScore) {
         bestScore = score;
         best = mate;
@@ -2574,7 +2574,7 @@ export class FootballEngine {
     const dir = this.getAttackDir(passer.team);
 
     const passPrecisionBoost = 1 + (passer.passing - 80) * 0.006;
-    let dx = dir;
+    let dx: number = dir;
     let dz = 0;
     let speed = (lofted ? 19 : 20.5) * passPrecisionBoost;
     let dist = 14;
@@ -2613,6 +2613,9 @@ export class FootballEngine {
         this.remoteControlled = target;
       }
     } else {
+      const aim = this.getPassAim(passer);
+      dx = aim.x;
+      dz = aim.z;
       passer.facing = Math.atan2(dx, dz);
     }
 
@@ -2658,18 +2661,32 @@ export class FootballEngine {
     );
 
     let aimZ: number;
+    let stickShotDir: { x: number; z: number } | null = null;
     if (
       shooter.team === 'home' ||
       (this.onlineRole === 'host' && shooter === this.remoteControlled)
     ) {
       const m =
         shooter.team === 'home' ? this.getHumanMoveDir() : this.getRemoteMoveDir();
-      if (Math.abs(m.z) > 0.15) {
-        aimZ = THREE.MathUtils.clamp(
-          m.z * (GOAL_WIDTH * 0.56),
-          -GOAL_WIDTH * 0.52,
-          GOAL_WIDTH * 0.52,
-        );
+      const mLen = Math.hypot(m.x, m.z);
+      if (mLen > 0.1) {
+        // Shoot where the stick points: project its ray onto the goal
+        // line when it points goalward (wide aim can miss wide), and
+        // strike along the stick itself when it points sideways/back
+        // (clearance), instead of always blasting at goal.
+        const ux = m.x / mLen;
+        const uz = m.z / mLen;
+        if (ux * dir > 0.25) {
+          const t = (goalX - shooter.pos.x) / ux;
+          aimZ = THREE.MathUtils.clamp(
+            shooter.pos.z + uz * t,
+            -GOAL_WIDTH * 0.85,
+            GOAL_WIDTH * 0.85,
+          );
+        } else {
+          stickShotDir = { x: ux, z: uz };
+          aimZ = shooter.pos.z + uz * 20;
+        }
       } else {
         // No stick aim: pick the far corner away from the keeper instead of
         // blasting straight at him.
@@ -2684,8 +2701,8 @@ export class FootballEngine {
       aimZ = farSide * GOAL_WIDTH * 0.33 + (Math.random() - 0.5) * 2 * jitter;
     }
 
-    const dx = goalX - shooter.pos.x;
-    const dz = aimZ - shooter.pos.z;
+    const dx = stickShotDir ? stickShotDir.x * 20 : goalX - shooter.pos.x;
+    const dz = stickShotDir ? stickShotDir.z * 20 : aimZ - shooter.pos.z;
     const dist = Math.hypot(dx, dz) || 1;
     const nx = dx / dist;
     const nz = dz / dist;
@@ -3696,18 +3713,18 @@ export class FootballEngine {
       const speed = p.baseSpeed * 1.32;
       p.vel.x = Math.sin(p.facing) * speed;
       p.vel.z = Math.cos(p.facing) * speed;
-    } else if (mag > 0.08) {
+    } else if (mag > 0.03) {
       const hasBallFactor =
         this.ballOwner === p ? (this.chargingShot ? 0.68 : 0.91) : 1.0;
       const sprintBoost = sprinting ? 1.32 : 1.0;
       const staminaScale = 0.8 + (p.stamina / 100) * 0.2;
       const speed = p.baseSpeed * sprintBoost * hasBallFactor * staminaScale;
 
-      p.vel.x = THREE.MathUtils.damp(p.vel.x, move.x * speed, 12, dt);
-      p.vel.z = THREE.MathUtils.damp(p.vel.z, move.z * speed, 12, dt);
+      p.vel.x = THREE.MathUtils.damp(p.vel.x, move.x * speed, 19, dt);
+      p.vel.z = THREE.MathUtils.damp(p.vel.z, move.z * speed, 19, dt);
 
       const targetFacing = Math.atan2(move.x, move.z);
-      p.facing = this.dampAngle(p.facing, targetFacing, 15, dt);
+      p.facing = this.dampAngle(p.facing, targetFacing, 24, dt);
 
       if (sprinting) {
         p.stamina = Math.max(0, p.stamina - dt * 16);
@@ -3739,15 +3756,15 @@ export class FootballEngine {
       const speed = p.baseSpeed * 1.32;
       p.vel.x = Math.sin(p.facing) * speed;
       p.vel.z = Math.cos(p.facing) * speed;
-    } else if (mag > 0.08) {
+    } else if (mag > 0.03) {
       const hasBallFactor =
         this.ballOwner === p ? (this.remoteChargingShot ? 0.68 : 0.91) : 1.0;
       const sprintBoost = sprinting ? 1.32 : 1.0;
       const staminaScale = 0.8 + (p.stamina / 100) * 0.2;
       const speed = p.baseSpeed * sprintBoost * hasBallFactor * staminaScale;
-      p.vel.x = THREE.MathUtils.damp(p.vel.x, move.x * speed, 12, dt);
-      p.vel.z = THREE.MathUtils.damp(p.vel.z, move.z * speed, 12, dt);
-      p.facing = this.dampAngle(p.facing, Math.atan2(move.x, move.z), 15, dt);
+      p.vel.x = THREE.MathUtils.damp(p.vel.x, move.x * speed, 19, dt);
+      p.vel.z = THREE.MathUtils.damp(p.vel.z, move.z * speed, 19, dt);
+      p.facing = this.dampAngle(p.facing, Math.atan2(move.x, move.z), 24, dt);
       p.stamina = sprinting
         ? Math.max(0, p.stamina - dt * 16)
         : Math.min(100, p.stamina + dt * 5.5);
