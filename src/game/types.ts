@@ -217,6 +217,96 @@ export interface CareerMatchRecord {
   coinsEarned?: number;
 }
 
+// ===================== SEASON LEAGUE (2 DIVISIONS × 8 CLUBS) =====================
+
+export type LeagueDivision = 1 | 2;
+
+export interface LeagueFixture {
+  id: string;
+  division: LeagueDivision;
+  round: number; // 1..7 (single round-robin, 8 clubs)
+  homeId: string;
+  awayId: string;
+  homeGoals?: number;
+  awayGoals?: number;
+  played: boolean;
+  isPlayerMatch?: boolean;
+}
+
+export type LeagueSeasonOutcome =
+  | 'champion'
+  | 'promoted'
+  | 'stayed'
+  | 'relegated'
+  | null;
+
+export interface LeagueState {
+  season: number;
+  /** Division the player's club currently plays in. */
+  division: LeagueDivision;
+  playerClubId: string;
+  division1Ids: string[]; // 8 club ids
+  division2Ids: string[]; // 8 club ids
+  fixtures: LeagueFixture[]; // both divisions, 7 rounds each
+  finished: boolean;
+  lastOutcome: LeagueSeasonOutcome;
+  /** Final position (1..8) of the player's club once the season ends. */
+  finalPosition: number | null;
+}
+
+export interface LeagueStandingRow {
+  clubId: string;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  goalDiff: number;
+  points: number;
+}
+
+// ===================== DAILY CHALLENGE & WEEKLY MISSIONS =====================
+
+export type DailyChallengeKind = 'win' | 'score2' | 'cleanSheetWin' | 'score3' | 'drawOrWin';
+
+export interface DailyChallengeState {
+  /** Local calendar day, YYYY-MM-DD. A new day generates a fresh challenge. */
+  dateKey: string;
+  kind: DailyChallengeKind;
+  opponentId: string;
+  difficulty: DifficultyLevel;
+  rewardCoins: number;
+  completed: boolean;
+  /** Reward is granted exactly once, when the challenge is first completed. */
+  rewardClaimed: boolean;
+}
+
+export interface WeeklyMissionsState {
+  /** Monday of the current week, YYYY-MM-DD. A new week resets progress. */
+  weekKey: string;
+  progress: Record<string, number>;
+  claimed: Record<string, boolean>;
+}
+
+/** Why a match was started; lets results feed league / daily systems. */
+export type MatchContext =
+  | { kind: 'friendly' }
+  | { kind: 'tournament' }
+  | { kind: 'league'; fixtureId: string }
+  | { kind: 'daily'; dateKey: string };
+
+export interface MatchRewardSummary {
+  coinsEarned: number;
+  dailyRewardCoins: number;
+  dailyCompleted: boolean;
+  leagueRound: number | null;
+  leagueSeasonFinished: boolean;
+  leagueOutcome: LeagueSeasonOutcome;
+  leagueBonusCoins: number;
+  leaguePosition: number | null;
+}
+
 export interface CareerProfile {
   language: Language;
   commentatorEnabled: boolean;
@@ -239,6 +329,12 @@ export interface CareerProfile {
   customClub: CustomClubConfig;
   tournament: TournamentState | null;
   history: CareerMatchRecord[];
+  /** Season league with promotion/relegation (added later; migrated safely). */
+  league: LeagueState;
+  dailyChallenge: DailyChallengeState;
+  weeklyMissions: WeeklyMissionsState;
+  /** Landing page is shown on first visit only; returning players skip it. */
+  landingSeen: boolean;
 }
 
 export interface LeaderboardEntry {

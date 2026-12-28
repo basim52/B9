@@ -1,6 +1,8 @@
 {
-  "name": "ملعب الأبطال 3D - كرة قدم حقيقية",
-  "description": "لعبة كرة قدم ثلاثية الأبعاد واقعية بقوانين الفيفا الكاملة، ملعب احترافي، شخصيات متحركة، ملف نادي متكامل، وأصوات مشجعين تفاعلية.",
+  "name": "ملعب الأبطال 3D | Champions Pitch 3D",
+  "description": "Champions Pitch 3D — كرة قدم ثلاثية الأبعاد بقوانين حقيقية، دوري موسمي بصعود وهبوط، كأس إقصائية، تحدٍ يومي ومهام أسبوعية.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -385,7 +385,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
       {hud.isReplay && (
         <div className="pointer-events-auto mx-auto mt-2 flex items-center gap-3 rounded-lg border border-amber-400/50 bg-[#0b1322]/95 px-4 py-2 shadow-2xl">
           <span className="text-xs font-extrabold tracking-wide text-amber-400 sm:text-sm">
-            {t.replayBadge} · 0.4x
+            {t.replayBadge}
           </span>
           <button
             type="button"

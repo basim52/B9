@@ -1,9 +1,20 @@
 import {
+  advanceWeeklyMissions,
+  applyLeagueResult,
+  createLeagueState,
+  ensureDailyChallenge,
+  ensureWeeklyMissions,
+  isDailyChallengeMet,
+  isValidLeagueState,
+} from './retention';
+import {
   CareerMatchRecord,
   CareerProfile,
   CLUBS,
   CustomClubConfig,
   DifficultyLevel,
+  MatchContext,
+  MatchRewardSummary,
   PlayerUpgrades,
   TournamentMatchSlot,
   TournamentState,
@@ -57,6 +68,54 @@ export function getDefaultProfile(): CareerProfile {
     customClub: getDefaultCustomClub(),
     tournament: null,
     history: [],
+    league: createLeagueState(CLUBS[0].id, 2, 1),
+    dailyChallenge: ensureDailyChallenge(null, CLUBS[0].id),
+    weeklyMissions: ensureWeeklyMissions(null),
+    landingSeen: false,
+  };
+}
+
+/**
+ * Safe migration for saves from before the league/daily/weekly systems:
+ * existing progress is kept untouched, missing systems are created fresh
+ * (veterans start in division 1, new managers in division 2), daily and
+ * weekly states roll over when their day/week has passed, and returning
+ * players are never blocked by the landing page.
+ */
+export function normalizeCareerProfile(
+  parsed: Partial<CareerProfile>,
+  now: Date = new Date(),
+): CareerProfile {
+  const def = getDefaultProfile();
+  const selectedClubId =
+    typeof parsed.selectedClubId === 'string' &&
+    CLUBS.some((c) => c.id === parsed.selectedClubId)
+      ? parsed.selectedClubId
+      : def.selectedClubId;
+  const matchesPlayed =
+    typeof parsed.matchesPlayed === 'number' && parsed.matchesPlayed > 0
+      ? parsed.matchesPlayed
+      : 0;
+  const league = isValidLeagueState(parsed.league)
+    ? parsed.league
+    : createLeagueState(
+        selectedClubId,
+        matchesPlayed >= 10 || (parsed.trophies ?? 0) > 0 ? 1 : 2,
+        1,
+      );
+  return {
+    ...def,
+    ...parsed,
+    selectedClubId,
+    coins: typeof parsed.coins === 'number' ? parsed.coins : def.coins,
+    upgrades: { ...def.upgrades, ...(parsed.upgrades || {}) },
+    customClub: { ...def.customClub, ...(parsed.customClub || {}) },
+    history: Array.isArray(parsed.history) ? parsed.history.slice(0, 15) : [],
+    league,
+    dailyChallenge: ensureDailyChallenge(parsed.dailyChallenge, selectedClubId, now),
+    weeklyMissions: ensureWeeklyMissions(parsed.weeklyMissions, now),
+    landingSeen:
+      typeof parsed.landingSeen === 'boolean' ? parsed.landingSeen : matchesPlayed > 0,
   };
 }
 
@@ -67,15 +126,7 @@ export function loadCareerProfile(): CareerProfile {
       window.localStorage.getItem('champions_pitch_3d_career_v1');
     if (!raw) return getDefaultProfile();
     const parsed = JSON.parse(raw) as Partial<CareerProfile>;
-    const def = getDefaultProfile();
-    return {
-      ...def,
-      ...parsed,
-      coins: typeof parsed.coins === 'number' ? parsed.coins : def.coins,
-      upgrades: { ...def.upgrades, ...(parsed.upgrades || {}) },
-      customClub: { ...def.customClub, ...(parsed.customClub || {}) },
-      history: Array.isArray(parsed.history) ? parsed.history.slice(0, 15) : [],
-    };
+    return normalizeCareerProfile(parsed);
   } catch {
     return getDefaultProfile();
   }
@@ -99,7 +150,8 @@ export function recordCompletedMatch(
   penHome?: number,
   penAway?: number,
   wonTournamentCup = false,
-): { nextProfile: CareerProfile; coinsEarned: number } {
+  context: MatchContext = { kind: 'friendly' },
+): { nextProfile: CareerProfile; coinsEarned: number; rewards: MatchRewardSummary } {
   const effectiveWin =
     homeGoals > awayGoals || (homeGoals === awayGoals && (penHome ?? 0) > (penAway ?? 0));
   const effectiveLoss =
@@ -133,6 +185,49 @@ export function recordCompletedMatch(
     coinsEarned,
   };
 
+  // --- Retention systems fed by the real result (player is the home side) ---
+  const now = new Date();
+  const weeklyMissions = advanceWeeklyMissions(
+    profile.weeklyMissions,
+    result,
+    homeGoals,
+    awayGoals,
+    now,
+  );
+
+  let dailyChallenge = ensureDailyChallenge(profile.dailyChallenge, profile.selectedClubId, now);
+  let dailyRewardCoins = 0;
+  let dailyCompleted = false;
+  if (
+    context.kind === 'daily' &&
+    context.dateKey === dailyChallenge.dateKey &&
+    !dailyChallenge.completed &&
+    isDailyChallengeMet(dailyChallenge.kind, homeGoals, awayGoals)
+  ) {
+    dailyCompleted = true;
+    dailyRewardCoins = dailyChallenge.rewardClaimed ? 0 : dailyChallenge.rewardCoins;
+    dailyChallenge = { ...dailyChallenge, completed: true, rewardClaimed: true };
+  }
+
+  let league = profile.league;
+  let leagueRound: number | null = null;
+  let leagueSeasonFinished = false;
+  let leagueOutcome: MatchRewardSummary['leagueOutcome'] = null;
+  let leagueBonusCoins = 0;
+  let leaguePosition: number | null = null;
+  if (context.kind === 'league') {
+    const applied = applyLeagueResult(league, context.fixtureId, homeGoals, awayGoals);
+    if (applied.applied) {
+      league = applied.league;
+      leagueRound = applied.round;
+      leagueSeasonFinished = applied.seasonFinished;
+      leagueOutcome = applied.outcome;
+      leagueBonusCoins = applied.bonusCoins;
+      leaguePosition = applied.position;
+    }
+  }
+
+  const totalCoins = coinsEarned + dailyRewardCoins + leagueBonusCoins;
   const nextWins = profile.wins + (result === 'win' ? 1 : 0);
   const nextProfile: CareerProfile = {
     ...profile,
@@ -143,13 +238,30 @@ export function recordCompletedMatch(
     goalsFor: profile.goalsFor + homeGoals,
     goalsAgainst: profile.goalsAgainst + awayGoals,
     cleanSheets: profile.cleanSheets + (awayGoals === 0 ? 1 : 0),
-    trophies: profile.trophies + (wonTournamentCup ? 1 : 0),
-    coins: profile.coins + coinsEarned,
-    history: [record, ...profile.history].slice(0, 12),
+    trophies:
+      profile.trophies + (wonTournamentCup ? 1 : 0) + (leagueOutcome === 'champion' ? 1 : 0),
+    coins: profile.coins + totalCoins,
+    history: [{ ...record, coinsEarned: totalCoins }, ...profile.history].slice(0, 12),
+    league,
+    dailyChallenge,
+    weeklyMissions,
   };
 
   saveCareerProfile(nextProfile);
-  return { nextProfile, coinsEarned };
+  return {
+    nextProfile,
+    coinsEarned: totalCoins,
+    rewards: {
+      coinsEarned: totalCoins,
+      dailyRewardCoins,
+      dailyCompleted,
+      leagueRound,
+      leagueSeasonFinished,
+      leagueOutcome,
+      leagueBonusCoins,
+      leaguePosition,
+    },
+  };
 }
 
 // ===================== 8-TEAM KNOCKOUT TOURNAMENT CUP =====================

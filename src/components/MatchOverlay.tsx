@@ -5,6 +5,8 @@ import {
   Cloud,
   CloudRain,
   Coins,
+  Download,
+  Info,
   Globe,
   LogIn,
   LogOut,
@@ -13,6 +15,7 @@ import {
   Palette,
   Play,
   RefreshCw,
+  Share2,
   RotateCcw,
   Shield,
   Target,
@@ -31,6 +34,15 @@ import {
   getRoleLabel,
   UI_TEXT,
 } from '../game/i18n';
+import { BrandWordmark } from './BrandLogo';
+import { LandingPage } from './LandingPage';
+import { LeaguePanel } from './LeaguePanel';
+import {
+  ensureDailyChallenge,
+  getLeagueClubKit,
+  getLeagueOpponentId,
+} from '../game/retention';
+import { saveResultCardPng, shareResultCardPng } from '../game/resultCard';
 import {
   createTournamentBracket,
   getNextTournamentOpponentId,
@@ -45,6 +57,9 @@ import {
   GameHudSnapshot,
   Language,
   LeaderboardEntry,
+  LeagueFixture,
+  MatchContext,
+  MatchRewardSummary,
   StadiumLighting,
   StadiumTheme,
   TournamentMatchSlot,
@@ -61,6 +76,7 @@ interface MatchOverlayProps {
   cloudSynced: boolean;
   leaderboard: LeaderboardEntry[];
   lastCoinsEarned: number | null;
+  lastRewards: MatchRewardSummary | null;
   showRulesModal: boolean;
   muted: boolean;
   commentatorEnabled: boolean;
@@ -73,7 +89,12 @@ interface MatchOverlayProps {
     away: ClubKit,
     difficulty: DifficultyLevel,
     halfMinutes: 2 | 3 | 5,
-    opts?: { isKnockout?: boolean; weather?: WeatherType; stadiumTheme?: StadiumTheme },
+    opts?: {
+      isKnockout?: boolean;
+      weather?: WeatherType;
+      stadiumTheme?: StadiumTheme;
+      context?: MatchContext;
+    },
   ) => void;
   onStartStandaloneShootout: (
     home: ClubKit,
@@ -115,6 +136,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   cloudSynced,
   leaderboard,
   lastCoinsEarned,
+  lastRewards,
   showRulesModal,
   muted,
   commentatorEnabled,
@@ -138,8 +160,12 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
 }) => {
   const t = UI_TEXT[lang];
   const [activeTab, setActiveTab] = useState<
-    'match' | 'tournament' | 'upgrades' | 'leaderboard' | 'rules'
+    'match' | 'tournament' | 'league' | 'upgrades' | 'leaderboard' | 'rules'
   >('match');
+  // Landing page: first visit only (returning players have landingSeen),
+  // reopenable any time from the About button in the header.
+  const [showLanding, setShowLanding] = useState<boolean>(() => !profile.landingSeen);
+  const [cardSaved, setCardSaved] = useState(false);
   const [homeClubId, setHomeClubId] = useState<string>(profile.selectedClubId || CLUBS[0].id);
   const [awayClubId, setAwayClubId] = useState<string>(
     CLUBS.find((c) => c.id !== (profile.selectedClubId || CLUBS[0].id))?.id || CLUBS[2].id,
@@ -200,6 +226,37 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
       isKnockout: true,
       weather: hud.weather,
       stadiumTheme: hud.stadiumTheme,
+    });
+  };
+
+  const handlePlayLeagueMatch = (fixture: LeagueFixture) => {
+    const league = profile.league;
+    const homeBase = CLUBS.find((c) => c.id === league.playerClubId);
+    const effectiveHome = homeBase
+      ? buildEffectiveHomeClub(homeBase, profile.customClub, profile.upgrades)
+      : getLeagueClubKit(league.playerClubId);
+    const opponent = getLeagueClubKit(getLeagueOpponentId(league, fixture));
+    onStartMatch(effectiveHome, opponent, difficulty, halfMinutes, {
+      isKnockout: false,
+      weather: hud.weather,
+      stadiumTheme: hud.stadiumTheme,
+      context: { kind: 'league', fixtureId: fixture.id },
+    });
+  };
+
+  const handlePlayDailyChallenge = () => {
+    const daily = ensureDailyChallenge(profile.dailyChallenge, profile.selectedClubId);
+    if (daily.completed) return;
+    // Persist today's challenge first so the result is checked against it.
+    if (daily.dateKey !== profile.dailyChallenge.dateKey) {
+      onUpdateProfile({ ...profile, dailyChallenge: daily });
+    }
+    const opponent = CLUBS.find((c) => c.id === daily.opponentId) || selectedAway;
+    onStartMatch(selectedHome, opponent, daily.difficulty, halfMinutes, {
+      isKnockout: false,
+      weather: hud.weather,
+      stadiumTheme: hud.stadiumTheme,
+      context: { kind: 'daily', dateKey: daily.dateKey },
     });
   };
 
@@ -280,6 +337,22 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
       </div>
     </div>
   );
+
+  // 0. Landing page (first visit / About button); never blocks returners
+  if (showLanding && hud.phase === 'menu') {
+    return (
+      <LandingPage
+        lang={lang}
+        onToggleLanguage={onToggleLanguage}
+        onPlayNow={() => {
+          setShowLanding(false);
+          if (!profile.landingSeen) {
+            onUpdateProfile({ ...profile, landingSeen: true });
+          }
+        }}
+      />
+    );
+  }
 
   // 1. Rules Reference Modal
   if (showRulesModal) {
@@ -480,6 +553,24 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 </span>
               </div>
             )}
+            {hud.phase === 'fulltime' && lastRewards?.dailyCompleted && (
+              <div className="mx-auto mt-2 w-fit rounded-md border border-sky-400/40 bg-sky-950/50 px-3.5 py-1.5 text-xs font-bold text-sky-200">
+                {t.dailyCompletedBanner} +{lastRewards.dailyRewardCoins}
+              </div>
+            )}
+            {hud.phase === 'fulltime' && lastRewards?.leagueRound !== null && lastRewards && (
+              <div className="mx-auto mt-2 w-fit rounded-md border border-emerald-400/40 bg-emerald-950/50 px-3.5 py-1.5 text-xs font-bold text-emerald-200">
+                {lastRewards.leagueSeasonFinished
+                  ? lastRewards.leagueOutcome === 'champion'
+                    ? t.outcomeChampion
+                    : lastRewards.leagueOutcome === 'promoted'
+                      ? t.outcomePromoted
+                      : lastRewards.leagueOutcome === 'relegated'
+                        ? t.outcomeRelegated
+                        : t.outcomeStayed
+                  : `${t.leagueRoundDone} · ${t.roundWord} ${lastRewards.leagueRound}/7 · ${t.yourPosition}: ${lastRewards.leaguePosition}/8`}
+              </div>
+            )}
           </div>
 
           <div className="mt-5 divide-y divide-white/10 text-xs">
@@ -527,6 +618,57 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
               </button>
             ) : (
               <>
+                {(() => {
+                  const cardData = {
+                    lang,
+                    homeName: getClubName(hud.homeClub, lang),
+                    awayName: getClubName(hud.awayClub, lang),
+                    homeColor: hud.homeClub.primaryColor,
+                    awayColor: hud.awayClub.primaryColor,
+                    homeGoals: hud.homeStats.goals,
+                    awayGoals: hud.awayStats.goals,
+                    penHome: hud.shootout?.finished ? hud.shootout.homeScore : undefined,
+                    penAway: hud.shootout?.finished ? hud.shootout.awayScore : undefined,
+                    verdict,
+                    managerName: profile.managerName,
+                    coinsEarned: lastCoinsEarned,
+                    possessionHome: homePoss,
+                    shotsHome: hud.homeStats.shots,
+                    shotsAway: hud.awayStats.shots,
+                    dateLabel: new Date().toLocaleDateString(
+                      lang === 'ar' ? 'ar-SA' : 'en-US',
+                      { day: 'numeric', month: 'long', year: 'numeric' },
+                    ),
+                  };
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void shareResultCardPng(cardData)
+                            .then((r) => setCardSaved(r === 'saved'))
+                            .catch(() => {});
+                        }}
+                        className="flex items-center gap-2 rounded-lg border border-fuchsia-400/45 bg-fuchsia-950/50 px-5 py-3 text-sm font-bold text-fuchsia-100 hover:bg-fuchsia-900/60"
+                      >
+                        <Share2 className="h-4 w-4" />
+                        <span>{t.resultCardShare}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void saveResultCardPng(cardData)
+                            .then(() => setCardSaved(true))
+                            .catch(() => {});
+                        }}
+                        className="flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-5 py-3 text-sm font-bold text-slate-100 hover:bg-white/10"
+                      >
+                        <Download className="h-4 w-4" />
+                        <span>{cardSaved ? t.resultCardSaved : t.resultCardSave}</span>
+                      </button>
+                    </>
+                  );
+                })()}
                 {!hud.isKnockout && (
                   <button
                     type="button"
@@ -547,6 +689,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                   type="button"
                   onClick={() => {
                     if (hud.isKnockout) setActiveTab('tournament');
+                    else if (lastRewards?.leagueRound) setActiveTab('league');
                     onReturnToMenu();
                   }}
                   className="rounded-lg border border-white/15 bg-white/10 px-6 py-3 text-sm font-bold text-white hover:bg-white/20"
@@ -569,21 +712,30 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
       <div className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0b1322]/96 shadow-2xl">
         {/* Top Header Bar */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-xl">
-              {t.brand}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
+            <div className="shrink-0">
+              <BrandWordmark lang={lang} compact />
             </div>
-            <div className="flex items-center gap-1.5 rounded-md bg-amber-950/50 px-2.5 py-1 text-xs font-bold text-amber-300">
+            <button
+              type="button"
+              onClick={() => setShowLanding(true)}
+              className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/10 whitespace-nowrap"
+            >
+              <Info className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">{t.aboutGame}</span>
+            </button>
+            <div className="flex shrink-0 items-center gap-1.5 rounded-md bg-amber-950/50 px-2.5 py-1 text-xs font-bold text-amber-300">
               <Coins className="h-3.5 w-3.5" />
               <span className="font-scoreboard">{profile.coins}</span>
             </div>
           </div>
 
-          <nav className="flex flex-wrap items-center gap-1 rounded-lg bg-black/35 p-1">
+          <nav className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-black/35 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {(
               [
                 { id: 'match', label: t.tabMatch },
                 { id: 'tournament', label: t.tabTournament },
+                { id: 'league', label: t.tabLeague },
                 { id: 'upgrades', label: t.tabUpgrades },
                 { id: 'leaderboard', label: t.tabLeaderboard },
                 { id: 'rules', label: t.tabRules },
@@ -639,6 +791,37 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 >
                   <Play className="h-5 w-5" />
                   <span>{t.kickoffCta}</span>
+                </button>
+              </div>
+              {/* Top-3 leaders, visible right in the main menu */}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-fuchsia-400/30 bg-fuchsia-950/25 px-3 py-2 text-xs">
+                <span className="font-extrabold text-fuchsia-200">🏆 {t.leadersStripTitle}:</span>
+                {leaderboard.length === 0 ? (
+                  <span className="font-semibold text-slate-300">{t.leadersStripEmpty}</span>
+                ) : (
+                  leaderboard.slice(0, 3).map((row, idx) => (
+                    <span key={row.uid} className="flex items-center gap-1.5 font-semibold text-slate-100">
+                      <span className="font-scoreboard font-extrabold text-amber-300">{idx + 1}.</span>
+                      <span
+                        className="h-2.5 w-4 rounded-sm border border-white/20"
+                        style={{ backgroundColor: row.clubColor }}
+                      />
+                      <span className="max-w-32 truncate">{row.managerName}</span>
+                      <span className="font-scoreboard text-slate-400">
+                        {row.points} {t.pointsShort}
+                      </span>
+                    </span>
+                  ))
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('leaderboard');
+                    onRefreshLeaderboard();
+                  }}
+                  className="ms-auto rounded-md bg-fuchsia-600 px-3 py-1.5 font-extrabold text-white hover:bg-fuchsia-500"
+                >
+                  {t.leadersStripBtn}
                 </button>
               </div>
               {/* Cup stage ladder: where you are, what is next */}
@@ -1062,6 +1245,17 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {/* TAB: SEASON LEAGUE + DAILY + WEEKLY */}
+          {activeTab === 'league' && (
+            <LeaguePanel
+              profile={profile}
+              lang={lang}
+              onUpdateProfile={onUpdateProfile}
+              onPlayLeagueMatch={handlePlayLeagueMatch}
+              onPlayDailyChallenge={handlePlayDailyChallenge}
+            />
           )}
 
           {/* TAB 3: PLAYER UPGRADES & CUSTOM CLUB DESIGNER */}

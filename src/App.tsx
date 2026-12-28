@@ -14,6 +14,7 @@ import { getClubName } from './game/i18n';
 import {
   advanceTournamentAfterPlayerMatch,
   loadCareerProfile,
+  normalizeCareerProfile,
   recordCompletedMatch,
   saveCareerProfile,
 } from './game/storage';
@@ -27,6 +28,8 @@ import {
   GameHudSnapshot,
   Language,
   LeaderboardEntry,
+  MatchContext,
+  MatchRewardSummary,
   StadiumLighting,
   StadiumTheme,
   TacticMode,
@@ -93,6 +96,10 @@ function ChampionsPitchApp() {
   const [volume, setVolume] = useState(0.72);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [lastCoinsEarned, setLastCoinsEarned] = useState<number | null>(null);
+  const [lastRewards, setLastRewards] = useState<MatchRewardSummary | null>(null);
+  // Why the current match was started (league fixture / daily challenge),
+  // so its real result feeds those systems in recordCompletedMatch.
+  const matchContextRef = useRef<MatchContext>({ kind: 'friendly' });
 
   // Firebase Auth + Cloud Save + Global Leaderboard State
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -136,13 +143,14 @@ function ChampionsPitchApp() {
           const cloudProfile = await loadCloudCareerProfile(user.uid, profileRef.current);
           if (cloudProfile) {
             // Merge keeping whichever has more progress
-            const merged: CareerProfile =
+            const merged: CareerProfile = normalizeCareerProfile(
               cloudProfile.matchesPlayed >= profileRef.current.matchesPlayed
                 ? cloudProfile
                 : {
                     ...profileRef.current,
                     coins: Math.max(profileRef.current.coins, cloudProfile.coins),
-                  };
+                  },
+            );
             setProfile(merged);
             saveCareerProfile(merged);
             setLang(merged.language);
@@ -208,7 +216,7 @@ function ChampionsPitchApp() {
           wonCup = res.wonCup;
         }
 
-        const { nextProfile, coinsEarned } = recordCompletedMatch(
+        const { nextProfile, coinsEarned, rewards } = recordCompletedMatch(
           { ...curProfile, tournament: updatedTournament },
           getClubName(homeClub, curLang),
           getClubName(awayClub, curLang),
@@ -218,9 +226,12 @@ function ChampionsPitchApp() {
           penHome,
           penAway,
           wonCup,
+          matchContextRef.current,
         );
+        matchContextRef.current = { kind: 'friendly' };
 
         setLastCoinsEarned(coinsEarned);
+        setLastRewards(rewards);
         setProfile(nextProfile);
         void syncCareerToCloud(nextProfile)
           .then(() => fetchGlobalLeaderboard())
@@ -279,10 +290,14 @@ function ChampionsPitchApp() {
       away: ClubKit,
       difficulty: DifficultyLevel,
       halfMinutes: 2 | 3 | 5,
-      opts?: MatchStartOptions,
+      opts?: MatchStartOptions & { context?: MatchContext },
     ) => {
       setLastCoinsEarned(null);
-      engineRef.current?.startNewMatch(home, away, difficulty, halfMinutes, opts);
+      setLastRewards(null);
+      matchContextRef.current =
+        opts?.context ?? (opts?.isKnockout ? { kind: 'tournament' } : { kind: 'friendly' });
+      const { context: _context, ...engineOpts } = opts ?? {};
+      engineRef.current?.startNewMatch(home, away, difficulty, halfMinutes, engineOpts);
     },
     [],
   );
@@ -296,6 +311,8 @@ function ChampionsPitchApp() {
       stadiumTheme: StadiumTheme,
     ) => {
       setLastCoinsEarned(null);
+      setLastRewards(null);
+      matchContextRef.current = { kind: 'friendly' };
       engineRef.current?.startStandaloneShootout(home, away, difficulty, weather, stadiumTheme);
     },
     [],
@@ -448,6 +465,7 @@ function ChampionsPitchApp() {
         cloudSynced={cloudSynced}
         leaderboard={leaderboard}
         lastCoinsEarned={lastCoinsEarned}
+        lastRewards={lastRewards}
         showRulesModal={showRulesModal}
         muted={muted}
         commentatorEnabled={commentatorEnabled}
