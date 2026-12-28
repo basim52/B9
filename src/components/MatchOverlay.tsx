@@ -622,6 +622,49 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
           {/* TAB 1: QUICK MATCH */}
           {activeTab === 'match' && (
             <div className="space-y-5">
+              {/* Sticky kickoff: start in one tap, no scrolling to the bottom */}
+              <div className="sticky top-0 z-20 -mx-1 flex items-center justify-between gap-3 rounded-xl border border-emerald-400/35 bg-[#071a12]/97 px-3 py-2.5 shadow-xl">
+                <div className="min-w-0 text-xs font-bold text-emerald-100">
+                  <span className="block truncate">
+                    {getClubName(selectedHome, lang)} × {getClubName(selectedAway, lang)}
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-300/80">
+                    {lang === 'ar' ? 'جاهز؟ ابدأ فوراً أو عدّل تحت' : 'Ready? Kick off now or tweak below'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLaunchMatch}
+                  className="flex shrink-0 items-center gap-2 rounded-lg bg-emerald-500 px-6 py-3 text-base font-extrabold text-white shadow-lg transition-colors hover:bg-emerald-400 whitespace-nowrap"
+                >
+                  <Play className="h-5 w-5" />
+                  <span>{t.kickoffCta}</span>
+                </button>
+              </div>
+              {/* Cup stage ladder: where you are, what is next */}
+              <button
+                type="button"
+                onClick={() => setActiveTab('tournament')}
+                className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-950/30 px-3 py-2 text-xs font-extrabold text-amber-100"
+              >
+                <span>{lang === 'ar' ? '🏆 مراحل الكأس:' : '🏆 Cup stages:'}</span>
+                {(['quarter', 'semi', 'final', 'champion'] as const).map((r) => {
+                  const order = ['quarter', 'semi', 'final', 'champion'];
+                  const cur = profile.tournament ? order.indexOf(profile.tournament.round) : -1;
+                  const idx = order.indexOf(r);
+                  const label =
+                    r === 'quarter' ? t.roundQuarter : r === 'semi' ? t.roundSemi : r === 'final' ? t.roundFinal : '🏆';
+                  return (
+                    <span
+                      key={r}
+                      className={`rounded-md px-2 py-1 ${idx === cur ? 'bg-amber-400 text-black' : idx < cur ? 'bg-emerald-600/70 text-white' : 'bg-white/5 text-slate-400'}`}
+                    >
+                      {label}
+                    </span>
+                  );
+                })}
+              </button>
+
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
                   <h1 className="text-xl font-extrabold text-white sm:text-2xl">{t.heroTitle}</h1>

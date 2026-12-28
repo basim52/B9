@@ -581,6 +581,8 @@ export class FootballEngine {
     const h = this.container.clientHeight || window.innerHeight;
     if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
+    // Portrait phones: wider FOV so players read larger and the pitch fits
+    this.camera.fov = w < h ? 56 : 44;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
   }
@@ -3346,14 +3348,17 @@ export class FootballEngine {
       _camDesiredPos.set(this.setPieceSpot.x - dir * 13.5, 6.2, this.setPieceSpot.z + 2.5);
       _camDesiredLook.set(dir * HALF_L, 1.4, 0);
     } else if (this.cameraMode === 'broadcast') {
+      const portrait = this.camera.aspect < 1;
       const bx = THREE.MathUtils.clamp(this.ballPos.x * 0.68, -28, 28);
       const bz = THREE.MathUtils.clamp(this.ballPos.z * 0.32, -8, 8);
-      _camDesiredPos.set(bx, 27.5, 42.5 + bz);
+      // Portrait: closer, lower broadcast angle so footballers are big and readable
+      _camDesiredPos.set(bx, portrait ? 19.5 : 27.5, (portrait ? 31 : 42.5) + bz);
       _camDesiredLook.set(this.ballPos.x * 0.85, 0.5, this.ballPos.z * 0.52);
     } else if (this.cameraMode === 'action') {
+      const portrait = this.camera.aspect < 1;
       const bx = THREE.MathUtils.clamp(this.ballPos.x * 0.85, -36, 36);
       const bz = THREE.MathUtils.clamp(this.ballPos.z * 0.5, -14, 14);
-      _camDesiredPos.set(bx, 16.5, 25.5 + bz);
+      _camDesiredPos.set(bx, portrait ? 13 : 16.5, (portrait ? 20 : 25.5) + bz);
       _camDesiredLook.set(this.ballPos.x, 0.8, this.ballPos.z * 0.72);
     } else if (this.cameraMode === 'tactical') {
       _camDesiredPos.set(this.ballPos.x * 0.3, 46, 32);

@@ -421,6 +421,7 @@ function ChampionsPitchApp() {
           onSubstitute={handleSubstitute}
           onSkipReplay={() => engineRef.current?.skipReplay()}
           onTogglePause={() => engineRef.current?.togglePause()}
+          onReturnToMenu={() => engineRef.current?.returnToMenu()}
           onOpenRules={() => {
             if (!hud.isPaused && hud.phase === 'playing') {
               engineRef.current?.togglePause();

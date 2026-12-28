@@ -50,6 +50,7 @@ interface ScoreboardHUDProps {
   onSubstitute: (outPlayerId: string, benchIndex: number) => void;
   onSkipReplay: () => void;
   onTogglePause: () => void;
+  onReturnToMenu: () => void;
   onOpenRules: () => void;
   onPassOrSwitch: () => void;
   onLobOrTackle: () => void;
@@ -78,6 +79,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
   onSubstitute,
   onSkipReplay,
   onTogglePause,
+  onReturnToMenu,
   onOpenRules,
   onPassOrSwitch,
   onLobOrTackle,
@@ -89,6 +91,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
   onVirtualSprint,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [confirmExit, setConfirmExit] = useState(false);
   const [sprinting, setSprinting] = useState(false);
   const [subsOpen, setSubsOpen] = useState(false);
   const [selectedOutId, setSelectedOutId] = useState<string>('');
@@ -308,6 +311,16 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
 
             <button
               type="button"
+              onClick={() => setConfirmExit(true)}
+              aria-label={lang === 'ar' ? 'رجوع للقائمة' : 'Back to menu'}
+              className="flex h-10 items-center gap-1.5 rounded-lg border border-rose-300/40 bg-[#1c0f16]/94 px-2.5 text-xs font-extrabold text-rose-100 transition-colors hover:bg-[#2d1622] whitespace-nowrap shrink-0"
+            >
+              <span aria-hidden="true">⌂</span>
+              <span>{lang === 'ar' ? 'القائمة' : 'Menu'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onTogglePause}
               className="flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1220]/94 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-[#132038] whitespace-nowrap shrink-0"
             >
@@ -333,6 +346,40 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
           </div>
         )}
       </div>
+
+      {confirmExit && (
+        <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-xs rounded-2xl border border-white/15 bg-[#0b1322] p-5 text-center shadow-2xl">
+            <div className="text-base font-extrabold text-white">
+              {lang === 'ar' ? 'الخروج إلى القائمة؟' : 'Leave to the menu?'}
+            </div>
+            <p className="mt-1 text-xs text-slate-300">
+              {lang === 'ar'
+                ? 'ستنتهي المباراة الحالية، وتقدمك وبطولتك محفوظان.'
+                : 'This match will end; your progress and cup are saved.'}
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmExit(false)}
+                className="flex-1 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-extrabold text-white hover:bg-emerald-500"
+              >
+                {lang === 'ar' ? 'أكمل اللعب' : 'Keep playing'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmExit(false);
+                  onReturnToMenu();
+                }}
+                className="flex-1 rounded-lg border border-rose-300/40 bg-rose-950/60 px-4 py-2.5 text-sm font-extrabold text-rose-100 hover:bg-rose-900/60"
+              >
+                {lang === 'ar' ? '⌂ القائمة' : '⌂ Menu'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Slow-Motion Goal Replay Top Banner & Skip Button */}
       {hud.isReplay && (
@@ -759,7 +806,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               e.preventDefault();
               onSwitchPlayer();
             }}
-            className="absolute left-0 top-3 flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-slate-300/35 bg-[#121d33]/90 text-slate-100 shadow-lg transition-transform active:scale-95 hover:bg-[#1c2d4d]"
+            className="absolute left-0 top-0 flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 border-slate-300/35 bg-[#121d33]/90 text-slate-100 shadow-lg transition-transform active:scale-95 hover:bg-[#1c2d4d]"
             title={t.btnSwitch}
           >
             <RefreshCw className="h-3.5 w-3.5 text-slate-300" />
@@ -805,7 +852,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               e.preventDefault();
               onLobOrTackle();
             }}
-            className="absolute bottom-[64px] left-[20px] flex h-13 w-13 flex-col items-center justify-center rounded-full border-2 border-violet-300/55 bg-[#221642]/90 text-violet-100 shadow-lg transition-transform active:scale-95 hover:bg-[#31205e]"
+            className="absolute bottom-[56px] left-[6px] flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 border-violet-300/55 bg-[#221642]/90 text-violet-100 shadow-lg transition-transform active:scale-95 hover:bg-[#31205e]"
           >
             <span className="text-[11px] font-extrabold leading-tight">{t.btnLob}</span>
             <span className="text-[9px] font-semibold text-violet-300 leading-tight">

@@ -53,8 +53,8 @@ function getSharedCharacterGeos(): SharedCharacterGeos {
     chest,
     shoulderCap: new THREE.BoxGeometry(0.56, 0.14, 0.24),
     neck: new THREE.CylinderGeometry(0.075, 0.085, 0.12, 8),
-    cranium: new THREE.SphereGeometry(0.165, 14, 12),
-    hairCap: new THREE.SphereGeometry(0.172, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    cranium: new THREE.SphereGeometry(0.185, 16, 14),
+    hairCap: new THREE.SphereGeometry(0.195, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
     eye: new THREE.BoxGeometry(0.036, 0.022, 0.02),
     upperArm: new THREE.CylinderGeometry(0.072, 0.062, 0.26, 8),
     forearm: new THREE.CylinderGeometry(0.056, 0.048, 0.28, 8),
@@ -201,10 +201,37 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   // Subtle face orientation marker (eyes/brows on +Z front face)
   const eyeMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.4 });
   const leftEye = new THREE.Mesh(geos.eye, eyeMat);
-  leftEye.position.set(-0.055, 0.22, 0.155);
+  leftEye.position.set(-0.062, 0.23, 0.172);
   const rightEye = leftEye.clone();
-  rightEye.position.x = 0.055;
+  rightEye.position.x = 0.062;
   head.add(leftEye, rightEye);
+  // Nose + brows so the face reads as a person, not a ball
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.09, 8), skinMat);
+  nose.position.set(0, 0.17, 0.185);
+  nose.rotation.x = Math.PI / 2.4;
+  head.add(nose);
+  const browGeo = new THREE.BoxGeometry(0.075, 0.018, 0.02);
+  const browL = new THREE.Mesh(browGeo, hairMat);
+  browL.position.set(-0.062, 0.275, 0.17);
+  const browR = browL.clone();
+  browR.position.x = 0.062;
+  head.add(browL, browR);
+  // Beard / moustache variety by seed (referee stays clean-shaven)
+  if (!opts.isReferee && opts.seed % 3 !== 0) {
+    const beard = new THREE.Mesh(
+      new THREE.SphereGeometry(0.15, 12, 10, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
+      hairMat,
+    );
+    beard.position.set(0, 0.16, 0.035);
+    beard.scale.set(0.92, 1.05, 0.95);
+    head.add(beard);
+  }
+  // Hair style variety: mohawk strip for some seeds
+  if (opts.seed % 5 === 4) {
+    const mohawk = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.16, 0.3), hairMat);
+    mohawk.position.set(0, 0.42, -0.01);
+    head.add(mohawk);
+  }
 
   // 4 & 5. Articulated Arms (upper sleeve + forearm + hand/GK glove)
   const buildArm = (side: -1 | 1): THREE.Group => {
