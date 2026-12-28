@@ -4,8 +4,10 @@ import {
   createLeagueState,
   ensureDailyChallenge,
   ensureWeeklyMissions,
+  getLeagueClubRating,
   isDailyChallengeMet,
   isValidLeagueState,
+  SECOND_TIER_CLUBS,
 } from './retention';
 import {
   CareerMatchRecord,
@@ -13,11 +15,19 @@ import {
   CLUBS,
   CustomClubConfig,
   DifficultyLevel,
+  getPlayerStars,
   MatchContext,
   MatchRewardSummary,
+  MAX_PLAYER_STARS,
+  nextStarCost,
   PlayerUpgrades,
+  playerStarKey,
+  RosterMember,
+  sanitizePlayerStarLevels,
+  STADIUM_THEMES,
   TournamentMatchSlot,
   TournamentState,
+  WEATHER_TYPES,
 } from './types';
 
 const STORAGE_KEY = 'champions_pitch_3d_career_v2';
@@ -65,6 +75,7 @@ export function getDefaultProfile(): CareerProfile {
     trophies: 0,
     coins: 150, // Welcome bonus so players can explore upgrades right away
     upgrades: getDefaultUpgrades(),
+    playerStars: {}, // No bought stars yet; everyone at derived base level
     customClub: getDefaultCustomClub(),
     tournament: null,
     history: [],
@@ -103,12 +114,49 @@ export function normalizeCareerProfile(
         matchesPlayed >= 10 || (parsed.trophies ?? 0) > 0 ? 1 : 2,
         1,
       );
+  // Weather/stadium prefs from older or corrupted saves fall back safely;
+  // an in-progress old 8-club cup (no roundOf16) is kept exactly as saved.
+  const preferredWeather =
+    parsed.preferredWeather && WEATHER_TYPES.includes(parsed.preferredWeather)
+      ? parsed.preferredWeather
+      : def.preferredWeather;
+  const preferredStadium =
+    parsed.preferredStadium && STADIUM_THEMES.includes(parsed.preferredStadium)
+      ? parsed.preferredStadium
+      : def.preferredStadium;
+  const tournament =
+    parsed.tournament &&
+    typeof parsed.tournament === 'object' &&
+    typeof parsed.tournament.playerClubId === 'string' &&
+    ['round16', 'quarter', 'semi', 'final', 'champion', 'eliminated'].includes(
+      parsed.tournament.round,
+    )
+      ? {
+          ...parsed.tournament,
+          roundOf16: Array.isArray(parsed.tournament.roundOf16)
+            ? parsed.tournament.roundOf16
+            : [],
+          quarterFinals: Array.isArray(parsed.tournament.quarterFinals)
+            ? parsed.tournament.quarterFinals
+            : [],
+          semiFinals: Array.isArray(parsed.tournament.semiFinals)
+            ? parsed.tournament.semiFinals
+            : [],
+        }
+      : null;
   return {
     ...def,
     ...parsed,
     selectedClubId,
+    preferredWeather,
+    preferredStadium,
+    tournament,
     coins: typeof parsed.coins === 'number' ? parsed.coins : def.coins,
     upgrades: { ...def.upgrades, ...(parsed.upgrades || {}) },
+    // Star levels (added later): old saves have no field and migrate to
+    // {} = derived base levels; malformed entries are dropped, valid
+    // ones clamped to 1..5. Nothing else in the save is touched.
+    playerStars: sanitizePlayerStarLevels(parsed.playerStars),
     customClub: { ...def.customClub, ...(parsed.customClub || {}) },
     history: Array.isArray(parsed.history) ? parsed.history.slice(0, 15) : [],
     league,
@@ -138,6 +186,37 @@ export function saveCareerProfile(profile: CareerProfile): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+/**
+ * Buys the next star for one player with coins. Pure: returns the next
+ * profile (caller persists it via onUpdateProfile/saveCareerProfile,
+ * which stores playerStars inside the same career save) or null when
+ * the player is already at MAX_PLAYER_STARS or coins are insufficient —
+ * in both cases nothing is charged.
+ */
+export function buyPlayerStar(
+  profile: CareerProfile,
+  clubId: string,
+  member: RosterMember,
+): { nextProfile: CareerProfile; cost: number; newStars: number } | null {
+  const current = getPlayerStars(profile.playerStars, clubId, member);
+  if (current >= MAX_PLAYER_STARS) return null;
+  const cost = nextStarCost(current);
+  if (cost === null || profile.coins < cost) return null;
+  const newStars = current + 1;
+  return {
+    cost,
+    newStars,
+    nextProfile: {
+      ...profile,
+      coins: profile.coins - cost,
+      playerStars: {
+        ...profile.playerStars,
+        [playerStarKey(clubId, member)]: newStars,
+      },
+    },
+  };
 }
 
 export function recordCompletedMatch(
@@ -264,17 +343,15 @@ export function recordCompletedMatch(
   };
 }
 
-// ===================== 8-TEAM KNOCKOUT TOURNAMENT CUP =====================
+// ===================== 16-TEAM KNOCKOUT TOURNAMENT CUP =====================
 
 function simulateAiMatch(homeId: string, awayId: string): {
   homeGoals: number;
   awayGoals: number;
   winnerId: string;
 } {
-  const h = CLUBS.find((c) => c.id === homeId);
-  const a = CLUBS.find((c) => c.id === awayId);
-  const hStrength = (h?.rating ?? 85) + (Math.random() - 0.5) * 12;
-  const aStrength = (a?.rating ?? 85) + (Math.random() - 0.5) * 12;
+  const hStrength = getLeagueClubRating(homeId) + (Math.random() - 0.5) * 12;
+  const aStrength = getLeagueClubRating(awayId) + (Math.random() - 0.5) * 12;
   let homeGoals = Math.max(0, Math.round((hStrength - 76) / 6 + Math.random() * 1.4));
   let awayGoals = Math.max(0, Math.round((aStrength - 76) / 6 + Math.random() * 1.4));
   if (homeGoals === awayGoals) {
@@ -288,27 +365,78 @@ function simulateAiMatch(homeId: string, awayId: string): {
   };
 }
 
+/**
+ * 16-club cup: the 8 main clubs + the 8 second-tier clubs, starting at the
+ * Round of 16 (4 wins to lift the cup). The player is seeded against a
+ * second-tier club first; the rest of the draw is shuffled. Old saves with
+ * an 8-club cup in progress are untouched — they simply finish that cup.
+ */
 export function createTournamentBracket(playerClubId: string): TournamentState {
-  const others = CLUBS.filter((c) => c.id !== playerClubId)
-    .map((c) => c.id)
-    .sort(() => Math.random() - 0.5);
+  const shuffle = (ids: string[]) => ids.sort(() => Math.random() - 0.5);
+  const mainOthers = shuffle(
+    CLUBS.filter((c) => c.id !== playerClubId).map((c) => c.id),
+  );
+  const secondTier = shuffle(SECOND_TIER_CLUBS.map((c) => c.id));
 
-  const quarterFinals: TournamentMatchSlot[] = [
-    { id: 'qf-1', homeId: playerClubId, awayId: others[0], isPlayerMatch: true },
-    { id: 'qf-2', homeId: others[1], awayId: others[2] },
-    { id: 'qf-3', homeId: others[3], awayId: others[4] },
-    { id: 'qf-4', homeId: others[5], awayId: others[6] },
+  // Player vs a second-tier club; remaining 14 clubs paired from the draw.
+  const rest = shuffle([...mainOthers, ...secondTier.slice(1)]);
+  const roundOf16: TournamentMatchSlot[] = [
+    { id: 'r16-1', homeId: playerClubId, awayId: secondTier[0], isPlayerMatch: true },
   ];
+  for (let i = 0; i < 7; i++) {
+    roundOf16.push({ id: `r16-${i + 2}`, homeId: rest[i * 2], awayId: rest[i * 2 + 1] });
+  }
 
   return {
     active: true,
     playerClubId,
-    round: 'quarter',
-    quarterFinals,
+    round: 'round16',
+    roundOf16,
+    quarterFinals: [],
     semiFinals: [],
     finalMatch: null,
     championId: null,
   };
+}
+
+/** Plays out one knockout round: player's result + simulated AI ties. */
+function playKnockoutRound(
+  slots: TournamentMatchSlot[],
+  playerWon: boolean,
+  homeGoals: number,
+  awayGoals: number,
+  penHome?: number,
+  penAway?: number,
+): TournamentMatchSlot[] {
+  return slots.map((m) => {
+    if (m.isPlayerMatch) {
+      return {
+        ...m,
+        homeGoals,
+        awayGoals,
+        penHome,
+        penAway,
+        winnerId: playerWon ? m.homeId : m.awayId,
+      };
+    }
+    if (m.winnerId) return m;
+    const sim = simulateAiMatch(m.homeId, m.awayId);
+    return { ...m, ...sim };
+  });
+}
+
+/** Pairs round winners into the next round (player's tie stays first). */
+function pairWinners(slots: TournamentMatchSlot[], prefix: string): TournamentMatchSlot[] {
+  const next: TournamentMatchSlot[] = [];
+  for (let i = 0; i < slots.length; i += 2) {
+    next.push({
+      id: `${prefix}-${next.length + 1}`,
+      homeId: slots[i].winnerId!,
+      awayId: slots[i + 1].winnerId!,
+      isPlayerMatch: Boolean(slots[i].isPlayerMatch || slots[i + 1].isPlayerMatch),
+    });
+  }
+  return next;
 }
 
 export function advanceTournamentAfterPlayerMatch(
@@ -321,53 +449,42 @@ export function advanceTournamentAfterPlayerMatch(
   const playerWon =
     homeGoals > awayGoals || (homeGoals === awayGoals && (penHome ?? 0) > (penAway ?? 0));
 
-  if (tournament.round === 'quarter') {
-    const updatedQFs = tournament.quarterFinals.map((m) => {
-      if (m.isPlayerMatch) {
-        return {
-          ...m,
-          homeGoals,
-          awayGoals,
-          penHome,
-          penAway,
-          winnerId: playerWon ? m.homeId : m.awayId,
-        };
-      }
-      const sim = simulateAiMatch(m.homeId, m.awayId);
-      return { ...m, ...sim };
-    });
-
+  if (tournament.round === 'round16' && tournament.roundOf16?.length) {
+    const roundOf16 = playKnockoutRound(
+      tournament.roundOf16, playerWon, homeGoals, awayGoals, penHome, penAway,
+    );
     if (!playerWon) {
       return {
-        nextTournament: {
-          ...tournament,
-          quarterFinals: updatedQFs,
-          round: 'eliminated',
-          active: false,
-        },
+        nextTournament: { ...tournament, roundOf16, round: 'eliminated', active: false },
         wonCup: false,
       };
     }
-
-    const semiFinals: TournamentMatchSlot[] = [
-      {
-        id: 'sf-1',
-        homeId: updatedQFs[0].winnerId!,
-        awayId: updatedQFs[1].winnerId!,
-        isPlayerMatch: true,
-      },
-      {
-        id: 'sf-2',
-        homeId: updatedQFs[2].winnerId!,
-        awayId: updatedQFs[3].winnerId!,
-      },
-    ];
-
     return {
       nextTournament: {
         ...tournament,
-        quarterFinals: updatedQFs,
-        semiFinals,
+        roundOf16,
+        quarterFinals: pairWinners(roundOf16, 'qf'),
+        round: 'quarter',
+      },
+      wonCup: false,
+    };
+  }
+
+  if (tournament.round === 'quarter') {
+    const quarterFinals = playKnockoutRound(
+      tournament.quarterFinals, playerWon, homeGoals, awayGoals, penHome, penAway,
+    );
+    if (!playerWon) {
+      return {
+        nextTournament: { ...tournament, quarterFinals, round: 'eliminated', active: false },
+        wonCup: false,
+      };
+    }
+    return {
+      nextTournament: {
+        ...tournament,
+        quarterFinals,
+        semiFinals: pairWinners(quarterFinals, 'sf'),
         round: 'semi',
       },
       wonCup: false,
@@ -375,47 +492,23 @@ export function advanceTournamentAfterPlayerMatch(
   }
 
   if (tournament.round === 'semi') {
-    const updatedSFs = tournament.semiFinals.map((m) => {
-      if (m.isPlayerMatch) {
-        return {
-          ...m,
-          homeGoals,
-          awayGoals,
-          penHome,
-          penAway,
-          winnerId: playerWon ? m.homeId : m.awayId,
-        };
-      }
-      const sim = simulateAiMatch(m.homeId, m.awayId);
-      return { ...m, ...sim };
-    });
-
+    const semiFinals = playKnockoutRound(
+      tournament.semiFinals, playerWon, homeGoals, awayGoals, penHome, penAway,
+    );
     if (!playerWon) {
       return {
-        nextTournament: {
-          ...tournament,
-          semiFinals: updatedSFs,
-          round: 'eliminated',
-          active: false,
-        },
+        nextTournament: { ...tournament, semiFinals, round: 'eliminated', active: false },
         wonCup: false,
       };
     }
-
     const finalMatch: TournamentMatchSlot = {
       id: 'final',
-      homeId: updatedSFs[0].winnerId!,
-      awayId: updatedSFs[1].winnerId!,
+      homeId: semiFinals[0].winnerId!,
+      awayId: semiFinals[1].winnerId!,
       isPlayerMatch: true,
     };
-
     return {
-      nextTournament: {
-        ...tournament,
-        semiFinals: updatedSFs,
-        finalMatch,
-        round: 'final',
-      },
+      nextTournament: { ...tournament, semiFinals, finalMatch, round: 'final' },
       wonCup: false,
     };
   }
@@ -429,7 +522,6 @@ export function advanceTournamentAfterPlayerMatch(
       penAway,
       winnerId: playerWon ? tournament.finalMatch.homeId : tournament.finalMatch.awayId,
     };
-
     return {
       nextTournament: {
         ...tournament,
@@ -447,6 +539,9 @@ export function advanceTournamentAfterPlayerMatch(
 
 export function getNextTournamentOpponentId(tournament: TournamentState | null): string | null {
   if (!tournament || !tournament.active) return null;
+  if (tournament.round === 'round16') {
+    return tournament.roundOf16?.find((m) => m.isPlayerMatch)?.awayId || null;
+  }
   if (tournament.round === 'quarter') {
     return tournament.quarterFinals.find((m) => m.isPlayerMatch)?.awayId || null;
   }

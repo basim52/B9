@@ -8,9 +8,19 @@ export type CameraMode = 'broadcast' | 'action' | 'tactical' | 'behind';
 
 export type StadiumLighting = 'night' | 'sunset' | 'day';
 
-export type StadiumTheme = 'european' | 'desert' | 'classic';
+export type StadiumTheme = 'european' | 'desert' | 'classic' | 'coastal' | 'alpine';
 
-export type WeatherType = 'clear' | 'rain';
+export type WeatherType = 'clear' | 'rain' | 'fog' | 'snow';
+
+/** All selectable stadium themes / weathers (UI order + save validation). */
+export const STADIUM_THEMES: readonly StadiumTheme[] = [
+  'european',
+  'desert',
+  'classic',
+  'coastal',
+  'alpine',
+];
+export const WEATHER_TYPES: readonly WeatherType[] = ['clear', 'rain', 'fog', 'snow'];
 
 export type TacticMode = 'attacking' | 'balanced' | 'defensive';
 
@@ -40,6 +50,14 @@ export interface RosterMember {
   speed: number;
   shooting: number;
   passing: number;
+  /**
+   * Derived special skill + current star level. Not stored on the base
+   * CLUBS data: buildEffectiveHomeClub stamps them onto the effective
+   * roster (see deriveSpecialSkill / getPlayerStars below), so any UI or
+   * engine code reading an effective club can display/use them directly.
+   */
+  skill?: SpecialSkill;
+  stars?: number;
 }
 
 export interface BenchMember extends RosterMember {
@@ -86,7 +104,195 @@ export interface PlayerUpgrades {
 
 export const UPGRADE_COSTS = [120, 220, 350, 520, 750] as const;
 
-export type TournamentRound = 'quarter' | 'semi' | 'final' | 'champion' | 'eliminated';
+// ===================== PLAYER STARS & SPECIAL SKILLS =====================
+
+/**
+ * Every roster player has one special skill, derived deterministically
+ * from his role + strongest attribute (never stored, so it can never go
+ * stale when CLUBS data changes), and a star level (1..5) the manager
+ * raises with coins. Only stars ABOVE the player's derived base level
+ * add attribute bonuses, so existing saves get no free power — the
+ * bonus is exactly what was paid for. Bonuses are applied for real in
+ * buildEffectiveHomeClub, on top of the team-wide PlayerUpgrades.
+ */
+export type SpecialSkill =
+  | 'speedster' // سرعة — flying winger / overlapping full-back
+  | 'sniper' // قناص — finisher
+  | 'playmaker' // صانع — creator
+  | 'wall' // جدار — defensive rock
+  | 'guardian' // سدّ — goalkeeper
+  | 'engine'; // محرك — all-round midfielder
+
+export interface SpecialSkillDef {
+  id: SpecialSkill;
+  name: string;
+  nameEn: string;
+  desc: string;
+  descEn: string;
+  /** Attribute points granted per star above the player's base level. */
+  bonusPerStar: { speed: number; shooting: number; passing: number };
+}
+
+export const SPECIAL_SKILLS: Record<SpecialSkill, SpecialSkillDef> = {
+  speedster: {
+    id: 'speedster',
+    name: 'سرعة',
+    nameEn: 'Speedster',
+    desc: 'انطلاقة خاطفة على الجناح',
+    descEn: 'Lightning burst down the flank',
+    bonusPerStar: { speed: 3, shooting: 0, passing: 1 },
+  },
+  sniper: {
+    id: 'sniper',
+    name: 'قناص',
+    nameEn: 'Sniper',
+    desc: 'إنهاء بارد أمام المرمى',
+    descEn: 'Ice-cold finishing in the box',
+    bonusPerStar: { speed: 1, shooting: 3, passing: 0 },
+  },
+  playmaker: {
+    id: 'playmaker',
+    name: 'صانع',
+    nameEn: 'Playmaker',
+    desc: 'يفتح الدفاع بتمريرة واحدة',
+    descEn: 'Unlocks defences with one pass',
+    bonusPerStar: { speed: 0, shooting: 1, passing: 3 },
+  },
+  wall: {
+    id: 'wall',
+    name: 'جدار',
+    nameEn: 'Wall',
+    desc: 'صلابة وتمركز لا يُخترق',
+    descEn: 'Rock-solid positioning, hard to beat',
+    bonusPerStar: { speed: 2, shooting: 0, passing: 2 },
+  },
+  guardian: {
+    id: 'guardian',
+    name: 'سدّ',
+    nameEn: 'Guardian',
+    desc: 'رد فعل وبناء لعب من الخلف',
+    descEn: 'Sharp reactions, builds from the back',
+    bonusPerStar: { speed: 1, shooting: 0, passing: 3 },
+  },
+  engine: {
+    id: 'engine',
+    name: 'محرك',
+    nameEn: 'Engine',
+    desc: 'لا يتوقف: يربط الخطوط كلها',
+    descEn: 'Never stops: links every line',
+    bonusPerStar: { speed: 1, shooting: 1, passing: 2 },
+  },
+};
+
+/** Derives a player's special skill from role + strongest attribute. */
+export function deriveSpecialSkill(member: RosterMember): SpecialSkill {
+  const { role, speed, shooting, passing } = member;
+  switch (role) {
+    case 'GK':
+      return 'guardian';
+    case 'LB':
+    case 'RB':
+      return speed >= 86 ? 'speedster' : 'wall';
+    case 'ST':
+      return 'sniper';
+    case 'LW':
+      return speed >= shooting ? 'speedster' : 'sniper';
+    case 'CAM':
+      return passing >= shooting ? 'playmaker' : 'sniper';
+    case 'CM':
+    default:
+      // A clearly passing-dominant midfielder creates; a balanced one
+      // is the engine.
+      return passing >= speed + 6 && passing >= shooting + 6 ? 'playmaker' : 'engine';
+  }
+}
+
+export const MAX_PLAYER_STARS = 5;
+
+/**
+ * Coin cost to raise a player TO the next star, indexed by his current
+ * star level: STAR_UPGRADE_COSTS[1] buys star 2, ..., [4] buys star 5.
+ * (Index 0 is unused — nobody starts below 1 star.)
+ */
+export const STAR_UPGRADE_COSTS = [0, 80, 160, 300, 500] as const;
+
+/** Role-weighted overall, so a keeper is not judged on shooting. */
+export function playerOverall(member: RosterMember): number {
+  const { role, speed, shooting, passing } = member;
+  if (role === 'GK') return (speed + passing * 2) / 3;
+  if (role === 'LB' || role === 'RB') return (speed * 2 + passing + shooting) / 4;
+  if (role === 'ST') return (shooting * 2 + speed + passing) / 4;
+  return (speed + shooting + passing) / 3;
+}
+
+/** Free starting star level (1..3) derived from the player's overall. */
+export function deriveBaseStars(member: RosterMember): number {
+  const overall = playerOverall(member);
+  if (overall >= 88) return 3;
+  if (overall >= 84) return 2;
+  return 1;
+}
+
+/**
+ * Persisted star levels, keyed by playerStarKey(). Only players the
+ * manager actually upgraded need an entry; a missing key means the
+ * derived base level. Keying by club + number + name keeps the shared
+ * bench templates distinct per club and survives club switches.
+ */
+export type PlayerStarLevels = Record<string, number>;
+
+export function playerStarKey(clubId: string, member: RosterMember): string {
+  return `${clubId}:${member.number}:${member.nameEn}`;
+}
+
+export function clampStars(value: unknown, fallback: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : fallback;
+  return Math.max(1, Math.min(MAX_PLAYER_STARS, n));
+}
+
+/** Current star level: stored upgrade if present, else derived base. */
+export function getPlayerStars(
+  starLevels: PlayerStarLevels | undefined,
+  clubId: string,
+  member: RosterMember,
+): number {
+  const base = deriveBaseStars(member);
+  const stored = starLevels?.[playerStarKey(clubId, member)];
+  // A stored level below base (e.g. CLUBS data buffed later) never
+  // takes stars away from the player.
+  return Math.max(base, clampStars(stored, base));
+}
+
+/** Coin cost of the next star, or null when already at MAX_PLAYER_STARS. */
+export function nextStarCost(currentStars: number): number | null {
+  if (currentStars >= MAX_PLAYER_STARS) return null;
+  return STAR_UPGRADE_COSTS[clampStars(currentStars, 1)];
+}
+
+/**
+ * Safe migration for persisted star levels: keeps only well-formed
+ * `club:number:name` keys with integer levels clamped to 1..5, drops
+ * anything else. Old saves without the field migrate to {} (everyone
+ * at their derived base level) with no progress lost.
+ */
+export function sanitizePlayerStarLevels(raw: unknown): PlayerStarLevels {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: PlayerStarLevels = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (key.length > 80 || !/^[^:]+:\d+:.+$/.test(key)) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    out[key] = clampStars(value, 1);
+  }
+  return out;
+}
+
+export type TournamentRound =
+  | 'round16'
+  | 'quarter'
+  | 'semi'
+  | 'final'
+  | 'champion'
+  | 'eliminated';
 
 export interface TournamentMatchSlot {
   id: string;
@@ -104,6 +310,11 @@ export interface TournamentState {
   active: boolean;
   playerClubId: string;
   round: TournamentRound;
+  /**
+   * Round-of-16 slots (16-club cup). Optional so saves from the old
+   * 8-club cup (which start at the quarter-finals) load unchanged.
+   */
+  roundOf16?: TournamentMatchSlot[];
   quarterFinals: TournamentMatchSlot[];
   semiFinals: TournamentMatchSlot[];
   finalMatch: TournamentMatchSlot | null;
@@ -326,6 +537,8 @@ export interface CareerProfile {
   trophies: number;
   coins: number;
   upgrades: PlayerUpgrades;
+  /** Per-player star levels bought with coins (missing = derived base). */
+  playerStars: PlayerStarLevels;
   customClub: CustomClubConfig;
   tournament: TournamentState | null;
   history: CareerMatchRecord[];
@@ -583,32 +796,50 @@ export function createEmptyTeamStats(): TeamMatchStats {
 }
 
 /**
- * Applies custom club branding & player upgrade bonuses onto a base ClubKit.
+ * Applies custom club branding, team-wide upgrade bonuses and per-player
+ * star bonuses onto a base ClubKit. Each effective player is stamped
+ * with his derived `skill` and current `stars`; stars above his derived
+ * base level add his skill's bonusPerStar attributes (capped at 99),
+ * and the squad's average extra stars lift the club rating slightly.
+ * `playerStars` is optional so existing callers keep working unchanged
+ * (everyone simply plays at base level).
  */
 export function buildEffectiveHomeClub(
   baseClub: ClubKit,
   custom: CustomClubConfig,
   upgrades: PlayerUpgrades,
+  playerStars?: PlayerStarLevels,
 ): ClubKit {
   const speedBonus = upgrades.speedLevel * 3;
   const shootBonus = upgrades.shootingLevel * 3;
   const passBonus = upgrades.passingLevel * 3;
 
-  const boostedRoster = baseClub.roster.map((m) => ({
-    ...m,
-    speed: Math.min(99, m.speed + speedBonus),
-    shooting: Math.min(99, m.shooting + shootBonus),
-    passing: Math.min(99, m.passing + passBonus),
-  }));
+  const boostMember = (m: RosterMember): RosterMember => {
+    const skill = deriveSpecialSkill(m);
+    const stars = getPlayerStars(playerStars, baseClub.id, m);
+    const extraStars = Math.max(0, stars - deriveBaseStars(m));
+    const per = SPECIAL_SKILLS[skill].bonusPerStar;
+    return {
+      ...m,
+      skill,
+      stars,
+      speed: Math.min(99, m.speed + speedBonus + per.speed * extraStars),
+      shooting: Math.min(99, m.shooting + shootBonus + per.shooting * extraStars),
+      passing: Math.min(99, m.passing + passBonus + per.passing * extraStars),
+    };
+  };
 
-  const boostedBench = (baseClub.bench || DEFAULT_BENCH_TEMPLATES).map((m) => ({
-    ...m,
-    speed: Math.min(99, m.speed + speedBonus),
-    shooting: Math.min(99, m.shooting + shootBonus),
-    passing: Math.min(99, m.passing + passBonus),
-  }));
+  const boostedRoster = baseClub.roster.map(boostMember);
+  const boostedBench = (baseClub.bench || DEFAULT_BENCH_TEMPLATES).map(boostMember);
 
-  const ratingBoost = Math.round((upgrades.speedLevel + upgrades.shootingLevel + upgrades.passingLevel) * 0.85);
+  const avgExtraStars =
+    baseClub.roster.reduce(
+      (sum, m) => sum + Math.max(0, getPlayerStars(playerStars, baseClub.id, m) - deriveBaseStars(m)),
+      0,
+    ) / Math.max(1, baseClub.roster.length);
+  const ratingBoost =
+    Math.round((upgrades.speedLevel + upgrades.shootingLevel + upgrades.passingLevel) * 0.85) +
+    Math.round(avgExtraStars * 0.5);
 
   if (!custom.enabled) {
     return {

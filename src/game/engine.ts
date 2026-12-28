@@ -43,6 +43,7 @@ import {
   TeamSide,
   WeatherType,
 } from './types';
+import type { GuestAction, GuestInput, OnlineSnapshot } from './online';
 
 const BALL_RADIUS = 0.28;
 const GRAVITY = 22.5;
@@ -315,6 +316,23 @@ export class FootballEngine {
   // Input state
   private keys = new Set<string>();
   private virtualInput: VirtualInputState = { moveX: 0, moveZ: 0, sprint: false };
+
+  // Online vs friend (see online.ts). 'off' = solo: every online branch below
+  // is inert, so single-player behaviour is unchanged. Host simulates and
+  // controls home; the guest's input drives the away controlled player here,
+  // while the guest engine only renders snapshots (replica targets).
+  private onlineRole: 'off' | 'host' | 'guest' = 'off';
+  private remoteInput: VirtualInputState = { moveX: 0, moveZ: 0, sprint: false };
+  private remoteInputAt = 0;
+  private remoteControlled: PlayerEntity | null = null;
+  private remoteChargingShot = false;
+  private remoteShotPower = 0;
+  private onlineSeq = 0;
+  private replicaTargets = new Map<string, { x: number; z: number; facing: number }>();
+  private replicaBallTarget: { x: number; y: number; z: number } | null = null;
+  private replicaRefTarget: { x: number; z: number; facing: number } | null = null;
+  private replicaRadar: RadarDot[] | null = null;
+  private replicaGuestSkillCooldown = 0;
   private chargingShot = false;
   private shotPower = 0;
 
@@ -989,7 +1007,7 @@ export class FootballEngine {
     this.matchRecorded = false;
 
     this.audio.setLiveMatch(true);
-    this.audio.setRaining(this.weather === 'rain');
+    this.audio.setWeather(this.weather);
 
     const homeName = getClubName(homeClub, this.language);
     const awayName = getClubName(awayClub, this.language);
@@ -999,10 +1017,11 @@ export class FootballEngine {
       this.language === 'ar' ? `${homeName} ضد ${awayName}` : `${homeName} vs ${awayName}`,
     );
     this.commentator.announce('kickoff', { homeTeam: homeName, awayTeam: awayName });
-    if (this.weather === 'rain') {
+    if (this.weather !== 'clear') {
+      const weatherKind = this.weather;
       window.setTimeout(() => {
         if (!this.disposed && this.phase === 'playing') {
-          this.commentator.announce('rain');
+          this.commentator.announce(weatherKind);
         }
       }, 4500);
     }
@@ -1033,7 +1052,7 @@ export class FootballEngine {
     this.isPaused = false;
     this.matchRecorded = false;
     this.audio.setLiveMatch(true);
-    this.audio.setRaining(this.weather === 'rain');
+    this.audio.setWeather(this.weather);
 
     this.startPenaltyShootout();
   }
@@ -1047,9 +1066,9 @@ export class FootballEngine {
   public setWeather(weather: WeatherType): void {
     this.weather = weather;
     this.stadium.setWeather(weather);
-    this.audio.setRaining(weather === 'rain');
-    if (this.phase === 'playing' && weather === 'rain') {
-      this.commentator.announce('rain');
+    this.audio.setWeather(weather);
+    if (this.phase === 'playing' && weather !== 'clear') {
+      this.commentator.announce(weather);
     }
     this.emitHud();
   }
@@ -1083,6 +1102,7 @@ export class FootballEngine {
   }
 
   public substitutePlayer(outPlayerId: string, benchIndex: number): boolean {
+    if (this.onlineRole === 'guest') return false;
     if (this.subsRemaining <= 0) return false;
     const benchMember = this.homeBench[benchIndex];
     if (!benchMember || benchMember.used) return false;
@@ -1145,6 +1165,7 @@ export class FootballEngine {
   }
 
   public triggerSkillMove(): void {
+    if (this.onlineRole === 'guest') return;
     this.audio.unlock();
     if (this.isPaused || this.phase !== 'playing') return;
     const p = this.controlledPlayer;
@@ -1166,6 +1187,7 @@ export class FootballEngine {
   }
 
   public skipReplay(): void {
+    if (this.onlineRole === 'guest') return;
     if (this.phase !== 'goal_replay') return;
     this.finishGoalReplayAndKickoff();
   }
@@ -1194,6 +1216,7 @@ export class FootballEngine {
   }
 
   public startSecondHalf(): void {
+    if (this.onlineRole === 'guest') return;
     if (this.phase !== 'halftime') return;
     this.audio.unlock();
     this.half = 2;
@@ -1213,6 +1236,7 @@ export class FootballEngine {
   }
 
   public togglePause(): void {
+    if (this.onlineRole === 'guest') return;
     if (
       this.phase === 'menu' ||
       this.phase === 'halftime' ||
@@ -1239,7 +1263,345 @@ export class FootballEngine {
     Object.assign(this.virtualInput, input);
   }
 
+  // ===================== ONLINE VS FRIEND (host-authoritative) =====================
+
+  public setOnlineRole(role: 'off' | 'host' | 'guest'): void {
+    this.onlineRole = role;
+    this.onlineSeq = 0; // a new room/host restarts snapshot sequencing
+    this.remoteInput = { moveX: 0, moveZ: 0, sprint: false };
+    this.remoteChargingShot = false;
+    this.remoteShotPower = 0;
+    this.replicaTargets.clear();
+    this.replicaBallTarget = null;
+    this.replicaRefTarget = null;
+    this.replicaRadar = null;
+    if (role === 'host') this.ensureRemoteControlled();
+    if (role === 'off') this.remoteControlled = null;
+  }
+
+  public getOnlineRole(): 'off' | 'host' | 'guest' {
+    return this.onlineRole;
+  }
+
+  private ensureRemoteControlled(): void {
+    if (this.remoteControlled && !this.remoteControlled.sentOff) return;
+    this.remoteControlled =
+      this.players.find((p) => p.team === 'away' && !p.sentOff && p.role === 'ST') ||
+      this.players.find((p) => p.team === 'away' && !p.sentOff && p.role !== 'GK') ||
+      null;
+  }
+
+  /** Host only: latest guest joystick/buttons state (already clamped in online.ts). */
+  public applyGuestInput(input: GuestInput): void {
+    if (this.onlineRole !== 'host') return;
+    this.remoteInput = {
+      moveX: THREE.MathUtils.clamp(input.moveX, -1, 1),
+      moveZ: THREE.MathUtils.clamp(input.moveZ, -1, 1),
+      sprint: input.sprint,
+    };
+    this.remoteInputAt = performance.now();
+  }
+
+  private switchRemotePlayer(): void {
+    const candidates = this.players.filter(
+      (p) => p.team === 'away' && !p.sentOff && p.role !== 'GK',
+    );
+    if (candidates.length === 0) return;
+    candidates.sort(
+      (a, b) => a.pos.distanceToSquared(this.ballPos) - b.pos.distanceToSquared(this.ballPos),
+    );
+    this.remoteControlled =
+      this.remoteControlled && candidates[0].id === this.remoteControlled.id && candidates[1]
+        ? candidates[1]
+        : candidates[0];
+  }
+
+  /** Host only: execute a guest button press on the away team. Mirrors the
+   *  home trigger* methods so both players get identical rules. */
+  public applyGuestAction(action: GuestAction): void {
+    if (this.onlineRole !== 'host') return;
+    if (action === 'pause') { this.togglePause(); return; }
+    if (action === 'secondHalf') { this.startSecondHalf(); return; }
+    if (action === 'skipReplay') { this.skipReplay(); return; }
+    if (this.isPaused) return;
+    this.ensureRemoteControlled();
+    const remote = this.remoteControlled;
+
+    // Guest set piece (throw/corner/free/penalty for away)
+    if (
+      this.setPieceTeam === 'away' &&
+      this.setPieceTaker &&
+      (this.phase === 'throw_in' || this.phase === 'corner_kick' ||
+        this.phase === 'goal_kick' || this.phase === 'free_kick' ||
+        this.phase === 'penalty_kick')
+    ) {
+      if (action === 'pass') this.executeSetPiece(this.setPieceTaker, 'pass', 0.72);
+      else if (action === 'lob') this.executeSetPiece(this.setPieceTaker, 'lob', 0.72);
+      else if (action === 'shootStart') {
+        this.remoteChargingShot = true;
+        this.remoteShotPower = 0.25;
+      } else if (action === 'shootRelease') {
+        const power = Math.max(0.45, this.remoteShotPower);
+        this.remoteChargingShot = false;
+        this.remoteShotPower = 0;
+        this.executeSetPiece(this.setPieceTaker, 'shoot', power);
+      }
+      return;
+    }
+    if (this.phase !== 'playing') return;
+
+    switch (action) {
+      case 'pass':
+        if (this.ballOwner && this.ballOwner.team === 'away') {
+          this.performPass(this.ballOwner, false);
+        } else {
+          this.switchRemotePlayer();
+        }
+        break;
+      case 'lob':
+        if (this.ballOwner && this.ballOwner.team === 'away') {
+          this.performPass(this.ballOwner, true);
+        } else if (remote) {
+          this.performSlideTackle(remote);
+        }
+        break;
+      case 'shootStart':
+        this.remoteChargingShot = true;
+        this.remoteShotPower = 0.25;
+        break;
+      case 'shootRelease': {
+        if (!this.remoteChargingShot) break;
+        this.remoteChargingShot = false;
+        const power = Math.max(0.45, this.remoteShotPower);
+        this.remoteShotPower = 0;
+        if (this.ballOwner && this.ballOwner.team === 'away') {
+          this.performShot(this.ballOwner, power);
+        } else if (remote && remote.pos.distanceTo(this.ballPos) < 2.2) {
+          this.performShot(remote, power * 0.85);
+        }
+        break;
+      }
+      case 'skill': {
+        const p = remote;
+        if (!p || p.sentOff || p.skillCooldown > 0 || p.tackleTimer > 0) break;
+        p.skillTimer = 0.48;
+        p.skillCooldown = 2.6;
+        p.stamina = Math.max(0, p.stamina - 8);
+        const burst = p.baseSpeed * 1.42;
+        p.vel.set(Math.sin(p.facing) * burst, 0, Math.cos(p.facing) * burst);
+        if (this.ballOwner === p) {
+          this.crowdExcitement = Math.min(1, this.crowdExcitement + 0.25);
+          this.commentator.announce('skill', { player: this.pName(p) });
+        }
+        break;
+      }
+      case 'switch':
+        this.switchRemotePlayer();
+        break;
+      default:
+        break;
+    }
+  }
+
+  private getRemoteMoveDir(): { x: number; z: number } {
+    // Stale-input failsafe: a dropped guest must not run forever.
+    if (performance.now() - this.remoteInputAt > 1000) return { x: 0, z: 0 };
+    let ix = this.remoteInput.moveX;
+    let iz = this.remoteInput.moveZ;
+    const len = Math.hypot(ix, iz);
+    if (len > 1) { ix /= len; iz /= len; }
+    return { x: ix, z: iz };
+  }
+
+  /** Host only: authoritative snapshot for the guest (~20 Hz from App). */
+  public getOnlineSnapshot(): OnlineSnapshot {
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const radar: RadarDot[] = this.players.map((p) => ({
+      id: p.id,
+      x: r2(p.pos.x / HALF_L),
+      z: r2(p.pos.z / HALF_W),
+      team: p.team,
+      controlled: p === this.remoteControlled,
+      sentOff: p.sentOff,
+    }));
+    radar.push({
+      id: 'ball',
+      x: r2(this.ballPos.x / HALF_L),
+      z: r2(this.ballPos.z / HALF_W),
+      team: 'ball',
+    });
+    return {
+      seq: ++this.onlineSeq,
+      phase: this.phase,
+      half: this.half,
+      matchMinutes: this.getCurrentMatchMinute(),
+      stoppageMinutes: this.stoppageMinutes,
+      isPaused: this.isPaused,
+      homeStats: { ...this.homeStats },
+      awayStats: { ...this.awayStats },
+      bannerTitle: this.bannerTitle,
+      bannerSubtitle: this.bannerSubtitle,
+      bannerAccent: this.bannerAccent,
+      commentaryText: this.commentaryText,
+      setPieceTeam: this.setPieceTeam,
+      events: this.events.slice(0, 5).map((e) => ({ ...e })),
+      radar,
+      crowdExcitement: r2(this.crowdExcitement),
+      tactic: this.tactic,
+      weather: this.weather,
+      stadiumTheme: this.stadiumTheme,
+      subsRemaining: this.subsRemaining,
+      shootout: this.shootout ? { ...this.shootout } : null,
+      controlledHomeId: this.controlledPlayer?.id ?? null,
+      controlledAwayId: this.remoteControlled?.id ?? null,
+      guestShotPower: r2(this.remoteShotPower),
+      guestSkillCooldown: this.remoteControlled
+        ? Math.min(1, Math.max(0, this.remoteControlled.skillCooldown / 2.6))
+        : 0,
+      ball: {
+        x: r2(this.ballPos.x), y: r2(this.ballPos.y), z: r2(this.ballPos.z),
+        vx: r2(this.ballVel.x), vy: r2(this.ballVel.y), vz: r2(this.ballVel.z),
+        ownerId: this.ballOwner?.id ?? null,
+      },
+      players: this.players.map((p) => ({
+        id: p.id,
+        x: r2(p.pos.x), z: r2(p.pos.z),
+        vx: r2(p.vel.x), vz: r2(p.vel.z),
+        facing: r2(p.facing),
+        stamina: Math.round(p.stamina),
+        sentOff: p.sentOff,
+        kickTimer: r2(p.kickTimer),
+        tackleTimer: r2(p.tackleTimer),
+        skillTimer: r2(p.skillTimer),
+        skillCooldown: r2(p.skillCooldown),
+        diveDir: p.diveDir,
+        diveTimer: r2(p.diveTimer),
+      })),
+      referee: {
+        x: r2(this.referee.pos.x), z: r2(this.referee.pos.z),
+        vx: r2(this.referee.vel.x), vz: r2(this.referee.vel.z),
+        facing: r2(this.referee.facing),
+      },
+    };
+  }
+
+  /** Guest only: adopt the host's authoritative state. Positions become
+   *  interpolation targets (snapped only when far, e.g. kickoff resets). */
+  public applyOnlineSnapshot(snap: OnlineSnapshot): void {
+    if (this.onlineRole !== 'guest') return;
+    if (snap.seq <= this.onlineSeq && this.onlineSeq > 0) return; // out of order
+    this.onlineSeq = snap.seq;
+
+    this.phase = snap.phase;
+    this.half = snap.half;
+    this.stoppageMinutes = snap.stoppageMinutes;
+    // Keep the guest clock display identical to the host's minute.
+    const baseMinute = snap.half === 1 ? 0 : 45;
+    this.halfElapsedReal =
+      ((snap.matchMinutes - baseMinute + 0.01) / 45) * this.halfRealSeconds;
+    this.isPaused = snap.isPaused;
+    this.homeStats = { ...snap.homeStats };
+    this.awayStats = { ...snap.awayStats };
+    this.bannerTitle = snap.bannerTitle;
+    this.bannerSubtitle = snap.bannerSubtitle;
+    this.bannerAccent = snap.bannerAccent;
+    this.bannerTimer = snap.bannerTitle ? Math.max(this.bannerTimer, 0.6) : 0;
+    this.commentaryText = snap.commentaryText;
+    this.setPieceTeam = snap.setPieceTeam;
+    this.events = snap.events.map((e) => ({ ...e }));
+    this.replicaRadar = snap.radar;
+    this.crowdExcitement = snap.crowdExcitement;
+    this.tactic = snap.tactic;
+    this.subsRemaining = snap.subsRemaining;
+    this.shootout = snap.shootout;
+    this.shotPower = snap.guestShotPower;
+    this.chargingShot = snap.guestShotPower > 0;
+    this.replicaGuestSkillCooldown = snap.guestSkillCooldown;
+    if (snap.weather !== this.weather) this.setWeather(snap.weather);
+    if (snap.stadiumTheme !== this.stadiumTheme) this.setStadiumTheme(snap.stadiumTheme);
+
+    const byId = new Map(this.players.map((p) => [p.id, p]));
+    for (const sp of snap.players) {
+      const p = byId.get(sp.id);
+      if (!p) continue;
+      p.vel.set(sp.vx, 0, sp.vz);
+      p.stamina = sp.stamina;
+      p.sentOff = sp.sentOff;
+      p.kickTimer = sp.kickTimer;
+      p.tackleTimer = sp.tackleTimer;
+      p.skillTimer = sp.skillTimer;
+      p.skillCooldown = sp.skillCooldown;
+      p.diveDir = sp.diveDir;
+      p.diveTimer = sp.diveTimer;
+      const far = Math.hypot(p.pos.x - sp.x, p.pos.z - sp.z) > 4;
+      if (far) {
+        p.pos.set(sp.x, 0, sp.z);
+        p.facing = sp.facing;
+      }
+      this.replicaTargets.set(sp.id, { x: sp.x, z: sp.z, facing: sp.facing });
+    }
+    this.ballVel.set(snap.ball.vx, snap.ball.vy, snap.ball.vz);
+    if (Math.hypot(this.ballPos.x - snap.ball.x, this.ballPos.z - snap.ball.z) > 5) {
+      this.ballPos.set(snap.ball.x, snap.ball.y, snap.ball.z);
+    }
+    this.replicaBallTarget = { x: snap.ball.x, y: snap.ball.y, z: snap.ball.z };
+    this.ballOwner = snap.ball.ownerId ? byId.get(snap.ball.ownerId) ?? null : null;
+    this.referee.vel.set(snap.referee.vx, 0, snap.referee.vz);
+    this.replicaRefTarget = {
+      x: snap.referee.x, z: snap.referee.z, facing: snap.referee.facing,
+    };
+    // The guest's controlled player is the away one the host is driving.
+    this.controlledPlayer = snap.controlledAwayId
+      ? byId.get(snap.controlledAwayId) ?? this.controlledPlayer
+      : this.controlledPlayer;
+    this.emitHud();
+  }
+
+  /** Guest only: render-side update — extrapolate + ease toward the latest
+   *  snapshot targets. No AI, no physics decisions, no clock of its own. */
+  private updateReplica(dt: number): void {
+    const ease = 1 - Math.exp(-14 * dt);
+    for (const p of this.players) {
+      p.kickTimer = Math.max(0, p.kickTimer - dt);
+      p.tackleTimer = Math.max(0, p.tackleTimer - dt);
+      p.skillTimer = Math.max(0, p.skillTimer - dt);
+      p.diveTimer = Math.max(0, p.diveTimer - dt);
+      const t = this.replicaTargets.get(p.id);
+      if (t) {
+        t.x += p.vel.x * dt;
+        t.z += p.vel.z * dt;
+        p.pos.x += (t.x - p.pos.x) * ease;
+        p.pos.z += (t.z - p.pos.z) * ease;
+        p.facing = this.dampAngle(p.facing, t.facing, 14, dt);
+      } else {
+        p.pos.addScaledVector(p.vel, dt);
+      }
+    }
+    if (this.replicaBallTarget) {
+      const t = this.replicaBallTarget;
+      t.x += this.ballVel.x * dt;
+      t.z += this.ballVel.z * dt;
+      t.y = Math.max(BALL_RADIUS, t.y + this.ballVel.y * dt);
+      this.ballPos.x += (t.x - this.ballPos.x) * ease;
+      this.ballPos.z += (t.z - this.ballPos.z) * ease;
+      this.ballPos.y += (t.y - this.ballPos.y) * ease;
+    }
+    if (this.replicaRefTarget) {
+      const t = this.replicaRefTarget;
+      t.x += this.referee.vel.x * dt;
+      t.z += this.referee.vel.z * dt;
+      this.referee.pos.x += (t.x - this.referee.pos.x) * ease;
+      this.referee.pos.z += (t.z - this.referee.pos.z) * ease;
+      this.referee.facing = this.dampAngle(this.referee.facing, t.facing, 14, dt);
+    }
+    this.ballMesh.position.copy(this.ballPos);
+    this.ballShadow.position.set(this.ballPos.x, 0.03, this.ballPos.z);
+    this.updateCamera(dt);
+    this.updateAllCharacterRigs(dt);
+  }
+
   public triggerPassOrSwitch(): void {
+    if (this.onlineRole === 'guest') return;
     this.audio.unlock();
     if (this.isPaused) return;
     if (this.phase === 'goal_replay') {
@@ -1261,6 +1623,7 @@ export class FootballEngine {
   }
 
   public triggerLobOrTackle(): void {
+    if (this.onlineRole === 'guest') return;
     this.audio.unlock();
     if (this.isPaused) return;
     if (this.handleSetPieceAction('lob')) return;
@@ -1274,6 +1637,7 @@ export class FootballEngine {
   }
 
   public triggerShootStart(): void {
+    if (this.onlineRole === 'guest') return;
     this.audio.unlock();
     if (this.isPaused) return;
     if (
@@ -1289,6 +1653,7 @@ export class FootballEngine {
   }
 
   public triggerShootRelease(): void {
+    if (this.onlineRole === 'guest') return;
     if (!this.chargingShot) return;
     this.chargingShot = false;
     const power = Math.max(0.45, this.shotPower);
@@ -1312,6 +1677,7 @@ export class FootballEngine {
   }
 
   public switchControlledPlayer(): void {
+    if (this.onlineRole === 'guest') return;
     const candidates = this.players.filter(
       (p) => p.team === 'home' && !p.sentOff && p.role !== 'GK',
     );
@@ -1822,6 +2188,12 @@ export class FootballEngine {
       this.players.find((p) => p.team === 'home' && !p.sentOff && p.role !== 'GK') ||
       null;
     this.controlledPlayer = homeST;
+    if (this.onlineRole === 'host') {
+      this.remoteControlled =
+        this.players.find((p) => p.team === 'away' && !p.sentOff && p.role === 'ST') ||
+        this.players.find((p) => p.team === 'away' && !p.sentOff && p.role !== 'GK') ||
+        null;
+    }
 
     this.referee.pos.set(0, 0, -11);
     this.referee.facing = 0;
@@ -1873,7 +2245,8 @@ export class FootballEngine {
     this.phase = type;
     this.setPieceTeam = awardedTo;
     this.setPieceSpot.copy(spot);
-    this.setPieceAutoTimer = awardedTo === 'away' ? 1.35 : 5.5;
+    this.setPieceAutoTimer =
+      awardedTo === 'away' && this.onlineRole !== 'host' ? 1.35 : 5.5;
     this.ballOwner = null;
     this.ballVel.set(0, 0, 0);
     this.ballSpin.set(0, 0, 0);
@@ -2062,7 +2435,9 @@ export class FootballEngine {
         const aimZ =
           taker.team === 'home'
             ? this.getHumanMoveDir().z * (GOAL_WIDTH * 0.38)
-            : (Math.random() - 0.5) * (GOAL_WIDTH * 0.7);
+            : this.onlineRole === 'host'
+              ? this.getRemoteMoveDir().z * (GOAL_WIDTH * 0.38)
+              : (Math.random() - 0.5) * (GOAL_WIDTH * 0.7);
         const dx = dir * HALF_L - this.ballPos.x;
         const dz = aimZ - this.ballPos.z;
         const dist = Math.hypot(dx, dz) || 1;
@@ -2107,7 +2482,7 @@ export class FootballEngine {
     }
 
     if (this.cameraMode === 'behind' && this.phase !== 'penalty_shootout') {
-      const dir = this.getAttackDir('home');
+      const dir = this.getAttackDir(this.controlledPlayer?.team ?? 'home');
       return {
         x: -iz * dir,
         z: ix * dir,
@@ -2118,6 +2493,12 @@ export class FootballEngine {
   }
 
   private getAimVector(p: PlayerEntity): THREE.Vector3 {
+    if (this.onlineRole === 'host' && p === this.remoteControlled) {
+      const m = this.getRemoteMoveDir();
+      if (Math.hypot(m.x, m.z) > 0.15) {
+        return _v2.set(m.x, 0, m.z).normalize();
+      }
+    }
     if (p.team === 'home' && p === this.controlledPlayer) {
       const m = this.getHumanMoveDir();
       if (Math.hypot(m.x, m.z) > 0.15) {
@@ -2128,6 +2509,10 @@ export class FootballEngine {
   }
 
   private getPassAim(p: PlayerEntity): THREE.Vector3 {
+    if (this.onlineRole === 'host' && p === this.remoteControlled) {
+      const m = this.getRemoteMoveDir();
+      if (Math.hypot(m.x, m.z) > 0.15) return _v2.set(m.x, 0, m.z).normalize();
+    }
     if (p.team === 'home' && p === this.controlledPlayer) {
       const m = this.getHumanMoveDir();
       if (Math.hypot(m.x, m.z) > 0.15) return _v2.set(m.x, 0, m.z).normalize();
@@ -2220,6 +2605,13 @@ export class FootballEngine {
       if (passer.team === 'home' && target.role !== 'GK') {
         this.controlledPlayer = target;
       }
+      if (
+        this.onlineRole === 'host' &&
+        passer.team === 'away' &&
+        target.role !== 'GK'
+      ) {
+        this.remoteControlled = target;
+      }
     } else {
       passer.facing = Math.atan2(dx, dz);
     }
@@ -2266,8 +2658,12 @@ export class FootballEngine {
     );
 
     let aimZ: number;
-    if (shooter.team === 'home') {
-      const m = this.getHumanMoveDir();
+    if (
+      shooter.team === 'home' ||
+      (this.onlineRole === 'host' && shooter === this.remoteControlled)
+    ) {
+      const m =
+        shooter.team === 'home' ? this.getHumanMoveDir() : this.getRemoteMoveDir();
       if (Math.abs(m.z) > 0.15) {
         aimZ = THREE.MathUtils.clamp(
           m.z * (GOAL_WIDTH * 0.56),
@@ -2345,13 +2741,14 @@ export class FootballEngine {
 
     if (dist < 30) {
       this.crowdExcitement = Math.min(1, this.crowdExcitement + 0.4);
+      this.audio.playCrowdSurge(this.crowdExcitement);
       this.commentator.announce('danger', { player: this.pName(shooter) });
     }
   }
 
   private performSlideTackle(tackler: PlayerEntity): void {
     if (tackler.tackleTimer > 0 || tackler.tackleCooldown > 0 || tackler.sentOff) return;
-    tackler.tackleTimer = this.weather === 'rain' ? 0.5 : 0.42;
+    tackler.tackleTimer = this.weather === 'rain' ? 0.5 : this.weather === 'snow' ? 0.54 : 0.42;
     tackler.tackleCooldown = 1.25;
     const lungeSpeed = this.weather === 'rain' ? 16.2 : 14.5;
     tackler.vel.set(Math.sin(tackler.facing) * lungeSpeed, 0, Math.cos(tackler.facing) * lungeSpeed);
@@ -2710,12 +3107,20 @@ export class FootballEngine {
       return;
     }
 
+    if (this.onlineRole === 'guest') {
+      if (!this.isPaused) this.updateReplica(dt);
+      return;
+    }
+
     if (this.isPaused) {
       return;
     }
 
     if (this.chargingShot) {
       this.shotPower = Math.min(1, this.shotPower + dt * 1.25);
+    }
+    if (this.onlineRole === 'host' && this.remoteChargingShot) {
+      this.remoteShotPower = Math.min(1, this.remoteShotPower + dt * 1.25);
     }
 
     if (this.phase === 'penalty_shootout') {
@@ -3162,6 +3567,25 @@ export class FootballEngine {
       }
     }
 
+    if (this.onlineRole === 'host') {
+      this.ensureRemoteControlled();
+      if (
+        this.ballOwner?.team !== 'away' &&
+        this.remoteControlled &&
+        this.remoteControlled.pos.distanceTo(this.ballPos) > 15
+      ) {
+        const closestAway = this.players
+          .filter((p) => p.team === 'away' && !p.sentOff && p.role !== 'GK')
+          .sort(
+            (a, b) =>
+              a.pos.distanceToSquared(this.ballPos) - b.pos.distanceToSquared(this.ballPos),
+          )[0];
+        if (closestAway && closestAway.pos.distanceTo(this.ballPos) < 9.5) {
+          this.remoteControlled = closestAway;
+        }
+      }
+    }
+
     const findPressers = (team: TeamSide): PlayerEntity[] =>
       this.players
         .filter(
@@ -3169,7 +3593,8 @@ export class FootballEngine {
             p.team === team &&
             !p.sentOff &&
             p.role !== 'GK' &&
-            !(team === 'home' && p === this.controlledPlayer),
+            !(team === 'home' && p === this.controlledPlayer) &&
+            !(team === 'away' && p === this.remoteControlled),
         )
         .sort(
           (a, b) =>
@@ -3204,7 +3629,7 @@ export class FootballEngine {
       if (p.tackleTimer > 0) {
         p.tackleTimer -= dt;
         p.pos.addScaledVector(p.vel, dt);
-        p.vel.multiplyScalar(Math.pow(this.weather === 'rain' ? 0.14 : 0.08, dt));
+        p.vel.multiplyScalar(Math.pow(this.weather === 'rain' ? 0.14 : this.weather === 'snow' ? 0.18 : 0.08, dt));
         this.checkTackleCollisions(p);
         this.clampPlayerToStadium(p);
         continue;
@@ -3221,6 +3646,8 @@ export class FootballEngine {
         this.updateGoalkeeperAI(p, dt);
       } else if (p === this.controlledPlayer) {
         this.updateHumanPlayer(p, dt);
+      } else if (this.onlineRole === 'host' && p === this.remoteControlled) {
+        this.updateRemotePlayer(p, dt);
       } else {
         this.updateOutfieldAI(p, pressRoleOf(p), dt);
       }
@@ -3293,6 +3720,42 @@ export class FootballEngine {
       p.stamina = Math.min(100, p.stamina + dt * 10);
     }
 
+    p.pos.addScaledVector(p.vel, dt);
+  }
+
+  /** Guest-controlled away player: same movement model as updateHumanPlayer,
+   *  fed by the guest's streamed input instead of local keys/joystick. */
+  private updateRemotePlayer(p: PlayerEntity, dt: number): void {
+    const move = this.getRemoteMoveDir();
+    const sprinting =
+      this.remoteInput.sprint &&
+      performance.now() - this.remoteInputAt <= 1000 &&
+      p.stamina > 6;
+    const mag = Math.hypot(move.x, move.z);
+    if (p.skillTimer > 0) {
+      if (mag > 0.1) {
+        p.facing = this.dampAngle(p.facing, Math.atan2(move.x, move.z), 9, dt);
+      }
+      const speed = p.baseSpeed * 1.32;
+      p.vel.x = Math.sin(p.facing) * speed;
+      p.vel.z = Math.cos(p.facing) * speed;
+    } else if (mag > 0.08) {
+      const hasBallFactor =
+        this.ballOwner === p ? (this.remoteChargingShot ? 0.68 : 0.91) : 1.0;
+      const sprintBoost = sprinting ? 1.32 : 1.0;
+      const staminaScale = 0.8 + (p.stamina / 100) * 0.2;
+      const speed = p.baseSpeed * sprintBoost * hasBallFactor * staminaScale;
+      p.vel.x = THREE.MathUtils.damp(p.vel.x, move.x * speed, 12, dt);
+      p.vel.z = THREE.MathUtils.damp(p.vel.z, move.z * speed, 12, dt);
+      p.facing = this.dampAngle(p.facing, Math.atan2(move.x, move.z), 15, dt);
+      p.stamina = sprinting
+        ? Math.max(0, p.stamina - dt * 16)
+        : Math.min(100, p.stamina + dt * 5.5);
+    } else {
+      p.vel.x = THREE.MathUtils.damp(p.vel.x, 0, 12, dt);
+      p.vel.z = THREE.MathUtils.damp(p.vel.z, 0, 12, dt);
+      p.stamina = Math.min(100, p.stamina + dt * 10);
+    }
     p.pos.addScaledVector(p.vel, dt);
   }
 
@@ -3686,11 +4149,15 @@ export class FootballEngine {
       if (p.team === 'home' && p.role !== 'GK') {
         this.controlledPlayer = p;
       }
+      if (this.onlineRole === 'host' && p.team === 'away' && p.role !== 'GK') {
+        this.remoteControlled = p;
+      }
     }
   }
 
   private updateBallPhysics(dt: number, inCelebration: boolean): void {
     const rainy = this.weather === 'rain';
+    const snowy = this.weather === 'snow';
     if (this.ballOwner && !inCelebration) {
       const offset = 0.64;
       const targetX = this.ballOwner.pos.x + Math.sin(this.ballOwner.facing) * offset;
@@ -3715,8 +4182,8 @@ export class FootballEngine {
       if (this.ballPos.y <= BALL_RADIUS) {
         this.ballPos.y = BALL_RADIUS;
         if (Math.abs(this.ballVel.y) > 1.8) {
-          this.ballVel.y = -this.ballVel.y * (rainy ? 0.61 : 0.56);
-          const skip = rainy ? 0.94 : 0.88;
+          this.ballVel.y = -this.ballVel.y * (rainy ? 0.61 : snowy ? 0.48 : 0.56);
+          const skip = rainy ? 0.94 : snowy ? 0.8 : 0.88;
           this.ballVel.x *= skip;
           this.ballVel.z *= skip;
         } else {
@@ -4168,10 +4635,10 @@ export class FootballEngine {
     let tz: number;
     let length: number;
     if (this.chargingShot) {
-      const dir = this.getAttackDir('home');
+      const dir = this.getAttackDir(p.team);
       const m = this.getHumanMoveDir();
       const gk = this.players.find(
-        (pl) => pl.team === 'away' && pl.role === 'GK' && !pl.sentOff,
+        (pl) => pl.team !== p.team && pl.role === 'GK' && !pl.sentOff,
       );
       const aimZ =
         Math.abs(m.z) > 0.15
@@ -4264,7 +4731,7 @@ export class FootballEngine {
       _camDesiredPos.set(this.ballPos.x * 0.3, 46, 32);
       _camDesiredLook.set(this.ballPos.x * 0.45, 0, this.ballPos.z * 0.25);
     } else {
-      const dir = this.getAttackDir('home');
+      const dir = this.getAttackDir(this.controlledPlayer?.team ?? 'home');
       const focus = this.controlledPlayer ? this.controlledPlayer.pos : this.ballPos;
       _camDesiredPos.set(focus.x - dir * 18, 12.5, focus.z * 0.65);
       _camDesiredLook.set(focus.x + dir * 14, 1.2, this.ballPos.z * 0.5);
@@ -4279,20 +4746,25 @@ export class FootballEngine {
   }
 
   private emitHud(): void {
-    const radar: RadarDot[] = this.players.map((p) => ({
-      id: p.id,
-      x: p.pos.x / HALF_L,
-      z: p.pos.z / HALF_W,
-      team: p.team,
-      controlled: p === this.controlledPlayer,
-      sentOff: p.sentOff,
-    }));
-    radar.push({
-      id: 'ball',
-      x: this.ballPos.x / HALF_L,
-      z: this.ballPos.z / HALF_W,
-      team: 'ball',
-    });
+    const radar: RadarDot[] =
+      this.onlineRole === 'guest' && this.replicaRadar
+        ? this.replicaRadar
+        : this.players.map((p) => ({
+            id: p.id,
+            x: p.pos.x / HALF_L,
+            z: p.pos.z / HALF_W,
+            team: p.team,
+            controlled: p === this.controlledPlayer,
+            sentOff: p.sentOff,
+          }));
+    if (!(this.onlineRole === 'guest' && this.replicaRadar)) {
+      radar.push({
+        id: 'ball',
+        x: this.ballPos.x / HALF_L,
+        z: this.ballPos.z / HALF_W,
+        team: 'ball',
+      });
+    }
 
     const activeHomePlayers: ActivePlayerSummary[] = this.players
       .filter((p) => p.team === 'home')
@@ -4306,9 +4778,12 @@ export class FootballEngine {
         sentOff: p.sentOff,
       }));
 
-    const skillCooldown = this.controlledPlayer
-      ? Math.min(1, Math.max(0, this.controlledPlayer.skillCooldown / 2.6))
-      : 0;
+    const skillCooldown =
+      this.onlineRole === 'guest'
+        ? this.replicaGuestSkillCooldown
+        : this.controlledPlayer
+          ? Math.min(1, Math.max(0, this.controlledPlayer.skillCooldown / 2.6))
+          : 0;
 
     this.onHudUpdate({
       language: this.language,

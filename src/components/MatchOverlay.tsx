@@ -3,7 +3,9 @@ import {
   Award,
   BookOpen,
   Cloud,
+  CloudFog,
   CloudRain,
+  Snowflake,
   Coins,
   Download,
   Info,
@@ -37,6 +39,7 @@ import {
 import { BrandWordmark } from './BrandLogo';
 import { LandingPage } from './LandingPage';
 import { LeaguePanel } from './LeaguePanel';
+import { TeamDevelopment } from './TeamDevelopment';
 import {
   ensureDailyChallenge,
   getLeagueClubKit,
@@ -176,7 +179,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   const [customDraft, setCustomDraft] = useState<CustomClubConfig>(profile.customClub);
 
   const baseHome = CLUBS.find((c) => c.id === homeClubId) || CLUBS[0];
-  const selectedHome = buildEffectiveHomeClub(baseHome, profile.customClub, profile.upgrades);
+  const selectedHome = buildEffectiveHomeClub(baseHome, profile.customClub, profile.upgrades, profile.playerStars);
   const selectedAway = CLUBS.find((c) => c.id === awayClubId) || CLUBS[2];
 
   const handleLaunchMatch = () => {
@@ -219,9 +222,9 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   const handlePlayTournamentRound = () => {
     const oppId = getNextTournamentOpponentId(profile.tournament);
     if (!oppId) return;
-    const opp = CLUBS.find((c) => c.id === oppId) || CLUBS[1];
+    const opp = getLeagueClubKit(oppId); // main or second-tier cup opponent
     const homeBase = CLUBS.find((c) => c.id === profile.tournament?.playerClubId) || baseHome;
-    const effectiveHome = buildEffectiveHomeClub(homeBase, profile.customClub, profile.upgrades);
+    const effectiveHome = buildEffectiveHomeClub(homeBase, profile.customClub, profile.upgrades, profile.playerStars);
     onStartMatch(effectiveHome, opp, difficulty, halfMinutes, {
       isKnockout: true,
       weather: hud.weather,
@@ -233,7 +236,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
     const league = profile.league;
     const homeBase = CLUBS.find((c) => c.id === league.playerClubId);
     const effectiveHome = homeBase
-      ? buildEffectiveHomeClub(homeBase, profile.customClub, profile.upgrades)
+      ? buildEffectiveHomeClub(homeBase, profile.customClub, profile.upgrades, profile.playerStars)
       : getLeagueClubKit(league.playerClubId);
     const opponent = getLeagueClubKit(getLeagueOpponentId(league, fixture));
     onStartMatch(effectiveHome, opponent, difficulty, halfMinutes, {
@@ -296,8 +299,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
     if (profile.tournament && id === profile.tournament.playerClubId && profile.customClub.enabled) {
       return lang === 'ar' ? profile.customClub.name : profile.customClub.nameEn;
     }
-    const c = CLUBS.find((x) => x.id === id);
-    return c ? getClubName(c, lang) : id;
+    return getClubName(getLeagueClubKit(id), lang);
   };
 
   const renderBracketSlot = (slot: TournamentMatchSlot) => (
@@ -831,12 +833,12 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                 className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-950/30 px-3 py-2 text-xs font-extrabold text-amber-100"
               >
                 <span>{lang === 'ar' ? '🏆 مراحل الكأس:' : '🏆 Cup stages:'}</span>
-                {(['quarter', 'semi', 'final', 'champion'] as const).map((r) => {
-                  const order = ['quarter', 'semi', 'final', 'champion'];
+                {(['round16', 'quarter', 'semi', 'final', 'champion'] as const).map((r) => {
+                  const order = ['round16', 'quarter', 'semi', 'final', 'champion'];
                   const cur = profile.tournament ? order.indexOf(profile.tournament.round) : -1;
                   const idx = order.indexOf(r);
                   const label =
-                    r === 'quarter' ? t.roundQuarter : r === 'semi' ? t.roundSemi : r === 'final' ? t.roundFinal : '🏆';
+                    r === 'round16' ? t.round16 : r === 'quarter' ? t.roundQuarter : r === 'semi' ? t.roundSemi : r === 'final' ? t.roundFinal : '🏆';
                   return (
                     <span
                       key={r}
@@ -1066,31 +1068,29 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                   <div className="mb-1.5 text-xs font-semibold text-slate-400">
                     {t.weatherLabel}
                   </div>
-                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/40 p-1">
-                    <button
-                      type="button"
-                      onClick={() => onWeatherChange('clear')}
-                      className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-bold transition-colors ${
-                        hud.weather === 'clear'
-                          ? 'bg-emerald-600 text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <Cloud className="h-3.5 w-3.5" />
-                      <span>{t.weatherClear}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onWeatherChange('rain')}
-                      className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-bold transition-colors ${
-                        hud.weather === 'rain'
-                          ? 'bg-sky-600 text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <CloudRain className="h-3.5 w-3.5" />
-                      <span>{t.weatherRain}</span>
-                    </button>
+                  <div className="grid grid-cols-4 gap-1 rounded-lg bg-black/40 p-1">
+                    {(
+                      [
+                        { id: 'clear', label: t.weatherClear, Icon: Cloud },
+                        { id: 'rain', label: t.weatherRain, Icon: CloudRain },
+                        { id: 'fog', label: t.weatherFog, Icon: CloudFog },
+                        { id: 'snow', label: t.weatherSnow, Icon: Snowflake },
+                      ] as const
+                    ).map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => onWeatherChange(w.id)}
+                        className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-bold transition-colors ${
+                          hud.weather === w.id
+                            ? 'bg-sky-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <w.Icon className="h-3.5 w-3.5" />
+                        <span>{w.label}</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1104,6 +1104,8 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                         { id: 'european', label: t.stadiumEuropean },
                         { id: 'desert', label: t.stadiumDesert },
                         { id: 'classic', label: t.stadiumClassic },
+                        { id: 'coastal', label: t.stadiumCoastal },
+                        { id: 'alpine', label: t.stadiumAlpine },
                       ] as const
                     ).map((s) => (
                       <button
@@ -1213,11 +1215,23 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                     </div>
                   )}
 
-                  {/* 3-Column Visual Knockout Bracket */}
-                  <div className="grid gap-4 md:grid-cols-3">
+                  {/* Visual Knockout Bracket (Round of 16 → Final) */}
+                  <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                    {(profile.tournament.roundOf16?.length ?? 0) > 0 && (
+                      <div className="space-y-2.5">
+                        <div className="text-xs font-extrabold text-cyan-300">{t.round16}</div>
+                        {profile.tournament.roundOf16!.map(renderBracketSlot)}
+                      </div>
+                    )}
                     <div className="space-y-2.5">
                       <div className="text-xs font-extrabold text-amber-400">{t.roundQuarter}</div>
-                      {profile.tournament.quarterFinals.map(renderBracketSlot)}
+                      {profile.tournament.quarterFinals.length > 0 ? (
+                        profile.tournament.quarterFinals.map(renderBracketSlot)
+                      ) : (
+                        <div className="rounded-lg border border-dashed border-white/15 p-6 text-center text-xs text-slate-500">
+                          —
+                        </div>
+                      )}
                     </div>
 
                     <div className="space-y-2.5">
@@ -1260,6 +1274,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
 
           {/* TAB 3: PLAYER UPGRADES & CUSTOM CLUB DESIGNER */}
           {activeTab === 'upgrades' && (
+            <div className="space-y-8">
             <div className="grid gap-6 md:grid-cols-2">
               {/* Squad Upgrades */}
               <div className="space-y-4">
@@ -1476,6 +1491,14 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                   {t.saveCustomClub}
                 </button>
               </div>
+            </div>
+            {/* Per-player stars & special skills (TeamDevelopment.tsx) */}
+            <TeamDevelopment
+              profile={profile}
+              lang={lang}
+              club={baseHome}
+              onUpdateProfile={onUpdateProfile}
+            />
             </div>
           )}
 

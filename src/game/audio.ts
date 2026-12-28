@@ -1,3 +1,5 @@
+import type { WeatherType } from './types';
+
 /**
  * Procedural Web Audio API Stadium Soundscape & Football SFX Engine.
  * Zero external audio files — generates authentic crowd ambience, stadium drums/chants,
@@ -12,6 +14,7 @@ export class StadiumAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private crowdSource: AudioBufferSourceNode | null = null;
   private rainGain: GainNode | null = null;
+  private rainFilter: BiquadFilterNode | null = null;
   private rainSource: AudioBufferSourceNode | null = null;
   private drumTimer: number | null = null;
   private drumStep = 0;
@@ -21,6 +24,7 @@ export class StadiumAudioEngine {
   private excitement = 0.2;
   private isLiveMatch = false;
   private isRaining = false;
+  private weather: WeatherType = 'clear';
   private initialized = false;
 
   public unlock(): void {
@@ -127,9 +131,10 @@ export class StadiumAudioEngine {
     rainHp.frequency.value = 2600;
     rainHp.Q.value = 0.55;
     const rainGain = this.ctx.createGain();
-    rainGain.gain.value = this.isRaining ? 0.24 : 0.0;
+    rainGain.gain.value = this.weatherAmbienceGain();
     rainSource.connect(rainHp);
     rainHp.connect(rainGain);
+    this.rainFilter = rainHp;
     rainGain.connect(this.masterGain);
     rainSource.start();
     this.rainSource = rainSource;
@@ -145,15 +150,17 @@ export class StadiumAudioEngine {
       if (!this.ctx || !this.masterGain || this.muted || !this.isLiveMatch) return;
       if (this.ctx.state !== 'running') return;
 
-      const pattern = [1, 0, 1, 0, 2, 0, 1, 2]; // 1 = bass drum, 2 = crowd clap/chant pulse
+      // 1 = bass drum, 2 = crowd clap/chant pulse; high excitement fills gaps
+      const pattern =
+        this.excitement > 0.65 ? [1, 2, 1, 2, 2, 1, 2, 2] : [1, 0, 1, 0, 2, 0, 1, 2];
       const hit = pattern[this.drumStep % pattern.length];
       this.drumStep++;
 
       // Play drums periodically in waves (16 beats on, 16 beats rest unless excitement high)
-      const inWave = this.drumStep % 48 < 24 || this.excitement > 0.55;
+      const inWave = this.drumStep % 48 < 30 || this.excitement > 0.45;
       if (!inWave) return;
 
-      const intensity = 0.18 + this.excitement * 0.28;
+      const intensity = 0.2 + this.excitement * 0.38;
       if (hit === 1) {
         this.triggerStadiumDrum(intensity);
       } else if (hit === 2) {
@@ -161,8 +168,8 @@ export class StadiumAudioEngine {
       }
 
       // Melodic low stadium chant swell on beat 0
-      if (this.drumStep % 16 === 1 && Math.random() < 0.65) {
-        this.triggerChantSwell(0.11 + this.excitement * 0.12);
+      if (this.drumStep % 16 === 1 && Math.random() < 0.65 + this.excitement * 0.3) {
+        this.triggerChantSwell(0.12 + this.excitement * 0.17);
       }
     }, 280);
   }
@@ -233,9 +240,33 @@ export class StadiumAudioEngine {
   }
 
   public setRaining(raining: boolean): void {
-    this.isRaining = raining;
+    this.setWeather(raining ? 'rain' : 'clear');
+  }
+
+  private weatherAmbienceGain(): number {
+    // Rain hisses, snow whispers, fog muffles the bowl to a soft murmur.
+    return this.weather === 'rain'
+      ? 0.24
+      : this.weather === 'snow'
+        ? 0.07
+        : this.weather === 'fog'
+          ? 0.045
+          : 0.0;
+  }
+
+  public setWeather(weather: WeatherType): void {
+    this.weather = weather;
+    this.isRaining = weather === 'rain';
     if (this.rainGain && this.ctx) {
-      this.rainGain.gain.setTargetAtTime(raining ? 0.24 : 0.0, this.ctx.currentTime, 0.35);
+      this.rainGain.gain.setTargetAtTime(
+        this.weatherAmbienceGain(),
+        this.ctx.currentTime,
+        0.4,
+      );
+    }
+    if (this.rainFilter && this.ctx) {
+      const freq = weather === 'fog' ? 750 : weather === 'snow' ? 3400 : 2600;
+      this.rainFilter.frequency.setTargetAtTime(freq, this.ctx.currentTime, 0.4);
     }
   }
 
@@ -265,10 +296,10 @@ export class StadiumAudioEngine {
     this.excitement = Math.max(0, Math.min(1, level));
     if (!this.ctx || !this.crowdGain || !this.crowdMidFilter || !this.crowdHighFilter) return;
     const now = this.ctx.currentTime;
-    const targetGain = this.isLiveMatch ? 0.24 + this.excitement * 0.42 : 0.11;
+    const targetGain = this.isLiveMatch ? 0.25 + this.excitement * 0.58 : 0.11;
     this.crowdGain.gain.setTargetAtTime(targetGain, now, 0.22);
-    this.crowdMidFilter.frequency.setTargetAtTime(420 + this.excitement * 360, now, 0.25);
-    this.crowdHighFilter.frequency.setTargetAtTime(1050 + this.excitement * 950, now, 0.25);
+    this.crowdMidFilter.frequency.setTargetAtTime(410 + this.excitement * 480, now, 0.25);
+    this.crowdHighFilter.frequency.setTargetAtTime(1000 + this.excitement * 1300, now, 0.25);
   }
 
   public playGoalRoar(isHomeGoal: boolean): void {
@@ -290,8 +321,8 @@ export class StadiumAudioEngine {
 
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.01, now);
-    g.gain.linearRampToValueAtTime(isHomeGoal ? 1.15 : 0.72, now + 0.16);
-    g.gain.setValueAtTime(isHomeGoal ? 0.95 : 0.55, now + 1.8);
+    g.gain.linearRampToValueAtTime(isHomeGoal ? 1.35 : 0.85, now + 0.14);
+    g.gain.setValueAtTime(isHomeGoal ? 1.1 : 0.65, now + 1.8);
     g.gain.exponentialRampToValueAtTime(0.001, now + 4.2);
 
     src.connect(filter);
@@ -325,6 +356,35 @@ export class StadiumAudioEngine {
         osc.stop(now + 1.6);
       });
     }
+  }
+
+  /** Rising roar as a dangerous attack builds — excitement 0..1 scales it. */
+  public playCrowdSurge(excitement = 0.7): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const level = Math.max(0.3, Math.min(1, excitement));
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 0.8;
+    filter.frequency.setValueAtTime(520, now);
+    filter.frequency.exponentialRampToValueAtTime(1250, now + 0.55);
+    filter.frequency.exponentialRampToValueAtTime(760, now + 1.7);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(0.34 + level * 0.42, now + 0.5);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 1.85);
+    // Drums answer the surge
+    this.triggerStadiumDrum(0.5);
+    window.setTimeout(() => this.triggerCrowdClap(0.4), 180);
   }
 
   public playCrowdGasp(): void {

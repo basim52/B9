@@ -9,6 +9,9 @@ export type CommentaryEventKind =
   | 'substitution'
   | 'tactic'
   | 'rain'
+  | 'fog'
+  | 'snow'
+  | 'crowd_surge'
   | 'shootout_start'
   | 'shootout_goal'
   | 'shootout_miss'
@@ -65,6 +68,11 @@ const MEDIUM_PRIORITY = new Set<CommentaryEventKind>([
   'replay',
   'tactic',
   'rain',
+  'fog',
+  'snow',
+  'danger',
+  'shot_wide',
+  'crowd_surge',
 ]);
 
 function pick<T>(arr: T[]): T {
@@ -77,6 +85,7 @@ export class MatchCommentator {
   private muted = false;
   private volume = 0.85;
   private lastSpokenAt = 0;
+  private lastLineByKind = new Map<CommentaryEventKind, string>();
   private voices: SpeechSynthesisVoice[] = [];
   private onCaptionChange?: (text: string | null) => void;
   private captionClearTimer: number | null = null;
@@ -158,17 +167,22 @@ export class MatchCommentator {
     const now = performance.now();
     const isHigh = HIGH_PRIORITY.has(kind);
     const isMed = MEDIUM_PRIORITY.has(kind);
-    const minGap = isHigh ? 550 : isMed ? 2400 : 6200;
+    const minGap = isHigh ? 400 : isMed ? 1750 : 4600;
     if (now - this.lastSpokenAt < minGap) return;
 
-    const line = this.buildLine(kind, ctx);
+    // Never repeat the exact same line twice in a row for one event kind.
+    let line = this.buildLine(kind, ctx);
+    for (let i = 0; i < 3 && line && line === this.lastLineByKind.get(kind); i++) {
+      line = this.buildLine(kind, ctx);
+    }
     if (!line) return;
+    this.lastLineByKind.set(kind, line);
 
     this.lastSpokenAt = now;
-    this.emitCaption(line, isHigh ? 5000 : 3800);
+    this.emitCaption(line, isHigh ? 5400 : 4000);
 
     if (this.muted || this.volume <= 0.02) return;
-    this.speak(line, isHigh);
+    this.speak(line, isHigh, kind);
   }
 
   private pickVoice(lang: Language): SpeechSynthesisVoice | null {
@@ -187,7 +201,7 @@ export class MatchCommentator {
     );
   }
 
-  private speak(text: string, dramatic: boolean): void {
+  private speak(text: string, dramatic: boolean, kind?: CommentaryEventKind): void {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       const synth = window.speechSynthesis;
@@ -201,8 +215,12 @@ export class MatchCommentator {
       const voice = this.pickVoice(this.language);
       if (voice) utter.voice = voice;
       utter.volume = Math.min(1, this.volume);
-      utter.rate = dramatic ? 1.12 : 1.04;
-      utter.pitch = dramatic ? 1.14 : 1.02;
+      // Peak moments (goal / shootout) get a faster, higher delivery;
+      // set-pieces stay measured so the voice never sounds frantic.
+      const peak =
+        kind === 'goal' || kind === 'shootout_goal' || kind === 'shootout_miss';
+      utter.rate = peak ? 1.2 : dramatic ? 1.13 : 1.05;
+      utter.pitch = peak ? 1.22 : dramatic ? 1.15 : 1.03;
       synth.speak(utter);
     } catch {
       // Fallback to caption bar
@@ -226,6 +244,8 @@ export class MatchCommentator {
           return pick([
             `بسم الله نبدأ القمة المنتظرة بين ${home} و${away}! الأجواء مشتعلة في المدرجات!`,
             `صافرة البداية تنطلق الآن! مواجهة نارية بين ${home} و${away}!`,
+            `أهلاً بكم في ملعب الأبطال! ${home} في مواجهة ${away} والجماهير تهتف من أول ثانية!`,
+            `كل العيون على المستطيل الأخضر! ${home} ضد ${away}، من يفرض كلمته الليلة؟`,
           ]);
         case 'second_half':
           return 'ينطلق الشوط الثاني الآن بعد تبديل الملاعب، من سيحسم المواجهة؟';
@@ -234,6 +254,9 @@ export class MatchCommentator {
             `جووووول! هدف عالمي يا سلام! ${p} يمزق الشباك لصالح ${team}!`,
             `الله الله الله! تسديدة لا تُصد ولا تُرد من ${p}! هدف رائع لـ ${team}!`,
             `في المرمى! جوووول! ${p} يشعل المدرجات بهدف لا يُنسى!`,
+            `جووووووول! ${p} يكتب اسمه بحروف من ذهب! المدرجات تنفجر فرحاً مع ${team}!`,
+            `يا سلام يا سلام! إنهاء ولا أروع من ${p}! هذا هو كلام الكبار في المباريات الكبيرة!`,
+            `هدف! هدف! هدف! ${p} لا يرحم أمام المرمى، و${team} يحتفل مع جماهيره!`,
           ]);
         case 'replay':
           return 'نشاهد الآن الإعادة البطيئة لهذا الهدف الرائع من زاوية قريبة!';
@@ -248,6 +271,21 @@ export class MatchCommentator {
           return `تغيير تكتيكي من المدرب: الفريق يتحول إلى أسلوب ${ctx.tacticLabel || 'جديد'}!`;
         case 'rain':
           return 'الأمطار تهطل على أرضية الملعب الآن! الكرة ستكون أسرع على العشب المبلل!';
+        case 'fog':
+          return pick([
+            'ضباب كثيف يغطي الملعب! الرؤية صعبة والكرات الطويلة أصبحت مغامرة!',
+            'الضباب يبتلع المدرجات البعيدة! أجواء غامضة تليق بمباراة كبيرة!',
+          ]);
+        case 'snow':
+          return pick([
+            'الثلج يتساقط على الملعب! أجواء شتوية ساحرة والكرة تنزلق على العشب البارد!',
+            'ندف الثلج ترقص فوق المستطيل الأخضر! ليلة لا تُنسى في ملعب الأبطال!',
+          ]);
+        case 'crowd_surge':
+          return pick([
+            'الجماهير تنهض كلها على أقدامها! المدرجات تهتز من الحماس!',
+            'اسمعوا هذا الصوت! جماهير لا تهدأ وتدفع فريقها نحو المرمى!',
+          ]);
         case 'shootout_start':
           return 'لحظة الحقيقة! ركلات الترجيح الحاسمة لتحديد الفائز، أعصاب من حديد في الملعب!';
         case 'shootout_goal':
@@ -255,7 +293,11 @@ export class MatchCommentator {
         case 'shootout_miss':
           return `ضاعت! تصدي رائع أو كرة خارج المرمى في ركلات الترجيح! يا لها من إثارة!`;
         case 'save':
-          return `يا سلام على هذا التصدي الأسطوري! الحارس ${p} ينقذ مرماه ببراعة!`;
+          return pick([
+            `يا سلام على هذا التصدي الأسطوري! الحارس ${p} ينقذ مرماه ببراعة!`,
+            `مستحيييل! ${p} يطير ويبعد الكرة من الزاوية! تصدي يُدرّس في مدارس الحراسة!`,
+            `الحارس ${p} يقول لا! جدار بشري أمام تسديدة كانت في طريقها للشباك!`,
+          ]);
         case 'post':
           return 'يا الله! في القائم! كادت أن تكون هدفاً خيالياً!';
         case 'offside':
@@ -279,9 +321,16 @@ export class MatchCommentator {
         case 'halftime':
           return `صافرة نهاية الشوط الأول والنتيجة ${score}، استراحة قصيرة ونعود إليكم!`;
         case 'fulltime':
-          return `صافرة النهاية! تنتهي هذه الملحمة الكروية بنتيجة ${score}!`;
+          return pick([
+            `صافرة النهاية! تنتهي هذه الملحمة الكروية بنتيجة ${score}!`,
+            `انتهت المعركة الكروية! النتيجة النهائية ${score}، شكراً للفريقين على هذه المتعة!`,
+          ]);
         case 'danger':
-          return `هجمة خطيرة جداً! ${p} يتوغل نحو منطقة الجزاء!`;
+          return pick([
+            `هجمة خطيرة جداً! ${p} يتوغل نحو منطقة الجزاء!`,
+            `انتباه! ${p} ينطلق كالسهم والمساحة مفتوحة أمامه! الخطر يقترب!`,
+            `هجمة مرتدة خاطفة بقيادة ${p}! الدفاع في ورطة حقيقية!`,
+          ]);
         case 'pass_play':
           return `تمريرة متقنة من ${p} وبناء هجومي منظم!`;
         case 'shot_wide':
@@ -300,6 +349,8 @@ export class MatchCommentator {
           return pick([
             `GOOOAL! What a phenomenal strike from ${p}! ${team} sends the stadium wild!`,
             `UNBELIEVABLE FINISH! ${p} fires it into the net for ${team}!`,
+            `GOOOOAL! ${p} has done it! The stands are absolutely bouncing for ${team}!`,
+            `Clinical! Ruthless! ${p} buries it and ${team} celebrates with the fans!`,
           ]);
         case 'replay':
           return 'Let us enjoy that magnificent goal again in cinematic slow motion!';
@@ -314,6 +365,21 @@ export class MatchCommentator {
           return `Tactical switch from the touchline — shifting to ${ctx.tacticLabel || 'new'} shape!`;
         case 'rain':
           return 'Rain is pouring down on the turf now — expect slick, zipping passes!';
+        case 'fog':
+          return pick([
+            'Thick fog is rolling over the pitch — long balls are a gamble now!',
+            'The far stands have vanished into the mist! Eerie, electric atmosphere!',
+          ]);
+        case 'snow':
+          return pick([
+            'Snow is falling on the stadium! A magical winter night of football!',
+            'Snowflakes dancing over the pitch — the ball will skid on this cold turf!',
+          ]);
+        case 'crowd_surge':
+          return pick([
+            'The whole stadium is on its feet! Listen to that roar!',
+            'The fans are driving their team forward — incredible noise!',
+          ]);
         case 'shootout_start':
           return 'A penalty shootout will decide it! Maximum tension inside the stadium!';
         case 'shootout_goal':
@@ -321,7 +387,11 @@ export class MatchCommentator {
         case 'shootout_miss':
           return 'SAVED OR MISSED! Massive drama in this penalty shootout!';
         case 'save':
-          return `SENSATIONAL SAVE! ${p} flies across the goal to keep it out!`;
+          return pick([
+            `SENSATIONAL SAVE! ${p} flies across the goal to keep it out!`,
+            `HOW HAS HE KEPT THAT OUT?! ${p} with a save for the ages!`,
+            `Denied by ${p}! A wall in goal when it mattered most!`,
+          ]);
         case 'post':
           return 'OFF THE WOODWORK! Inches away from an absolute screamer!';
         case 'offside':
@@ -347,7 +417,11 @@ export class MatchCommentator {
         case 'fulltime':
           return `FULL TIME! The final whistle blows at ${score}!`;
         case 'danger':
-          return `Dangerous break! ${p} is driving straight toward the penalty box!`;
+          return pick([
+            `Dangerous break! ${p} is driving straight toward the penalty box!`,
+            `Here they come! ${p} is flying forward and the defence is scrambling!`,
+            `Counter-attack! ${p} has acres of space — this could be huge!`,
+          ]);
         case 'pass_play':
           return `Crisp passing move initiated by ${p}!`;
         case 'shot_wide':

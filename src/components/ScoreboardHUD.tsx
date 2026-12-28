@@ -5,7 +5,10 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Cloud,
+  CloudFog,
   CloudRain,
+  Snowflake,
   FastForward,
   Globe,
   Mic,
@@ -29,6 +32,7 @@ import {
   Language,
   StadiumLighting,
   TacticMode,
+  WEATHER_TYPES,
   WeatherType,
 } from '../game/types';
 import { Joystick360 } from './Joystick360';
@@ -263,18 +267,38 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
               </button>
             )}
 
-            {/* Quick Weather Toggle (Rain / Clear) */}
+            {/* Quick Weather Cycle (Clear → Rain → Fog → Snow) */}
             <button
               type="button"
-              onClick={() => onWeatherChange(hud.weather === 'rain' ? 'clear' : 'rain')}
+              onClick={() =>
+                onWeatherChange(
+                  WEATHER_TYPES[(WEATHER_TYPES.indexOf(hud.weather) + 1) % WEATHER_TYPES.length],
+                )
+              }
               className={`flex h-10 w-10 items-center justify-center rounded-lg border transition-colors shrink-0 ${
-                hud.weather === 'rain'
+                hud.weather !== 'clear'
                   ? 'border-sky-400/50 bg-sky-950/90 text-sky-300'
                   : 'border-white/15 bg-[#0a1220]/94 text-slate-300 hover:bg-[#132038]'
               }`}
-              title={hud.weather === 'rain' ? t.weatherRain : t.weatherClear}
+              title={
+                hud.weather === 'rain'
+                  ? t.weatherRain
+                  : hud.weather === 'fog'
+                    ? t.weatherFog
+                    : hud.weather === 'snow'
+                      ? t.weatherSnow
+                      : t.weatherClear
+              }
             >
-              <CloudRain className="h-4 w-4" />
+              {hud.weather === 'rain' ? (
+                <CloudRain className="h-4 w-4" />
+              ) : hud.weather === 'fog' ? (
+                <CloudFog className="h-4 w-4" />
+              ) : hud.weather === 'snow' ? (
+                <Snowflake className="h-4 w-4" />
+              ) : (
+                <Cloud className="h-4 w-4" />
+              )}
             </button>
 
             <button

@@ -53,6 +53,10 @@ const THEME_PALETTES: Record<
     trim: string;
     hasRoof: boolean;
     hasPalms: boolean;
+    /** Coastal: sea + beach + lighthouse + sailboats beyond the north stand. */
+    hasSea: boolean;
+    /** Alpine: snow-capped peaks + pine forest around the bowl. */
+    hasPines: boolean;
     pylon: string;
   }
 > = {
@@ -65,6 +69,8 @@ const THEME_PALETTES: Record<
     trim: '#0284c7',
     hasRoof: true,
     hasPalms: false,
+    hasSea: false,
+    hasPines: false,
     pylon: '#334155',
   },
   desert: {
@@ -76,6 +82,8 @@ const THEME_PALETTES: Record<
     trim: '#f59e0b',
     hasRoof: true,
     hasPalms: true,
+    hasSea: false,
+    hasPines: false,
     pylon: '#785a3a',
   },
   classic: {
@@ -87,6 +95,36 @@ const THEME_PALETTES: Record<
     trim: '#10b981',
     hasRoof: false,
     hasPalms: false,
+    hasSea: false,
+    hasPines: false,
+    pylon: '#475569',
+  },
+  // Seaside bowl: white concrete, teal trim, sandy surrounds, open sea view.
+  coastal: {
+    outerGround: '#8a7a5c',
+    apron: '#1e4d3a',
+    concrete: '#d8dee2',
+    roof: '#e8eef2',
+    fascia: '#0e3a4a',
+    trim: '#06b6d4',
+    hasRoof: true,
+    hasPalms: true,
+    hasSea: true,
+    hasPines: false,
+    pylon: '#64748b',
+  },
+  // Snowy mountain bowl: pale snowfield surrounds, slate + ice-blue trim.
+  alpine: {
+    outerGround: '#c9d6e2',
+    apron: '#2a5a44',
+    concrete: '#5b6b7d',
+    roof: '#eef4fa',
+    fascia: '#26364a',
+    trim: '#38bdf8',
+    hasRoof: true,
+    hasPalms: false,
+    hasSea: false,
+    hasPines: true,
     pylon: '#475569',
   },
 };
@@ -460,6 +498,167 @@ export function buildStadium(
     });
   }
 
+  // Animated scenery refs (coastal sea/boats/lighthouse), driven in update loop
+  const seaFoamStrips: THREE.Mesh[] = [];
+  const sailboats: THREE.Group[] = [];
+  let lighthouseLampMat: THREE.MeshStandardMaterial | null = null;
+
+  // Coastal Theme: open sea, foam line, sailboats and a striped lighthouse
+  if (pal.hasSea) {
+    const sea = new THREE.Mesh(
+      new THREE.PlaneGeometry(560, 210),
+      new THREE.MeshStandardMaterial({
+        color: '#0e7490',
+        roughness: 0.32,
+        metalness: 0.12,
+        emissive: new THREE.Color('#083344'),
+        emissiveIntensity: 0.35,
+      }),
+    );
+    sea.rotation.x = -Math.PI / 2;
+    sea.position.set(0, -0.12, -178);
+    group.add(sea);
+
+    const foamMat = new THREE.MeshStandardMaterial({
+      color: '#f0fdff',
+      roughness: 0.6,
+      transparent: true,
+      opacity: 0.75,
+    });
+    for (let i = 0; i < 3; i++) {
+      const foam = new THREE.Mesh(new THREE.PlaneGeometry(340 - i * 40, 1.1), foamMat);
+      foam.rotation.x = -Math.PI / 2;
+      foam.position.set(0, -0.05, -76 - i * 7);
+      group.add(foam);
+      seaFoamStrips.push(foam);
+    }
+
+    const hullMat = new THREE.MeshStandardMaterial({ color: '#7c2d12', roughness: 0.7 });
+    const sailMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      roughness: 0.55,
+      side: THREE.DoubleSide,
+    });
+    const mastMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.5 });
+    const boatSpots: [number, number, number][] = [
+      [-64, -118, 1],
+      [28, -142, 1.35],
+      [92, -104, 0.85],
+    ];
+    boatSpots.forEach(([bx, bz, bs]) => {
+      const boat = new THREE.Group();
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(7, 1.4, 2.2), hullMat);
+      hull.position.y = 0.7;
+      boat.add(hull);
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 8, 6), mastMat);
+      mast.position.y = 5;
+      boat.add(mast);
+      const sail = new THREE.Mesh(new THREE.ConeGeometry(2.4, 6.4, 3), sailMat);
+      sail.scale.set(1, 1, 0.16);
+      sail.position.set(1.1, 5.2, 0);
+      boat.add(sail);
+      boat.position.set(bx, 0, bz);
+      boat.scale.setScalar(bs);
+      group.add(boat);
+      sailboats.push(boat);
+    });
+
+    // Striped lighthouse on the north-west shore
+    const lighthouse = new THREE.Group();
+    const stripeMats = [
+      new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 }),
+      new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.6 }),
+    ];
+    for (let i = 0; i < 4; i++) {
+      const seg = new THREE.Mesh(
+        new THREE.CylinderGeometry(2.6 - i * 0.35, 2.95 - i * 0.35, 5.5, 12),
+        stripeMats[i % 2],
+      );
+      seg.position.y = 2.75 + i * 5.5;
+      lighthouse.add(seg);
+    }
+    const lampRoom = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.5, 1.5, 2.2, 10),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.4 }),
+    );
+    lampRoom.position.y = 23.2;
+    lighthouse.add(lampRoom);
+    lighthouseLampMat = new THREE.MeshStandardMaterial({
+      color: '#fef9c3',
+      emissive: new THREE.Color('#fde047'),
+      emissiveIntensity: 2.4,
+      roughness: 0.2,
+    });
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 10), lighthouseLampMat);
+    lamp.position.y = 23.2;
+    lighthouse.add(lamp);
+    const lampCap = new THREE.Mesh(
+      new THREE.ConeGeometry(2, 1.8, 10),
+      new THREE.MeshStandardMaterial({ color: '#991b1b', roughness: 0.6 }),
+    );
+    lampCap.position.y = 25.2;
+    lighthouse.add(lampCap);
+    lighthouse.position.set(-86, 0, -74);
+    group.add(lighthouse);
+  }
+
+  // Alpine Theme: snow-capped peaks and a pine forest around the bowl
+  if (pal.hasPines) {
+    const rockMat = new THREE.MeshStandardMaterial({ color: '#5d7186', roughness: 0.95 });
+    const snowCapMat = new THREE.MeshStandardMaterial({ color: '#f4f9fd', roughness: 0.85 });
+    const peaks: [number, number, number, number][] = [
+      // x, z, radius, height — north ridge + flanks (south stays open for camera)
+      [-120, -150, 62, 78],
+      [-38, -168, 74, 96],
+      [52, -158, 66, 84],
+      [132, -142, 56, 68],
+      [-158, -52, 52, 62],
+      [162, -44, 54, 66],
+      [-150, 42, 44, 50],
+      [156, 48, 46, 54],
+    ];
+    peaks.forEach(([px, pz, pr, ph]) => {
+      const peak = new THREE.Mesh(new THREE.ConeGeometry(pr, ph, 7), rockMat);
+      peak.position.set(px, ph / 2 - 2, pz);
+      group.add(peak);
+      const capH = ph * 0.42;
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(pr * 0.43, capH, 7), snowCapMat);
+      cap.position.set(px, ph - 2 - capH / 2, pz);
+      group.add(cap);
+    });
+
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#4a3220', roughness: 0.92 });
+    const pineMat = new THREE.MeshStandardMaterial({ color: '#14532d', roughness: 0.88 });
+    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.45, 2.6, 6);
+    const tierGeos = [
+      new THREE.ConeGeometry(2.5, 4.6, 8),
+      new THREE.ConeGeometry(1.85, 3.8, 8),
+      new THREE.ConeGeometry(1.2, 3, 8),
+    ];
+    const pineSpots: [number, number][] = [
+      [-72, -58], [-52, -64], [58, -62], [76, -54], [-84, -30], [86, -28],
+      [-88, 6], [90, 10], [-82, 38], [84, 42], [-38, -70], [34, -72],
+      [-66, -70], [68, -68], [-96, -52], [98, -48],
+    ];
+    pineSpots.forEach(([px, pz], idx) => {
+      const pine = new THREE.Group();
+      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+      trunk.position.y = 1.3;
+      pine.add(trunk);
+      tierGeos.forEach((geo, t) => {
+        const tier = new THREE.Mesh(geo, pineMat);
+        tier.position.y = 4 + t * 2.5;
+        pine.add(tier);
+      });
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.4, 8), snowCapMat);
+      tip.position.y = 10.6;
+      pine.add(tip);
+      pine.position.set(px, 0, pz);
+      pine.scale.setScalar(0.9 + (idx % 5) * 0.14);
+      group.add(pine);
+    });
+  }
+
   // InstancedMesh 3D Spectators
   const fanGeo = new THREE.CapsuleGeometry(0.32, 0.62, 4, 6);
   const fanMat = new THREE.MeshStandardMaterial({
@@ -568,6 +767,71 @@ export function buildStadium(
   rainLines.visible = initialWeather === 'rain';
   group.add(rainLines);
 
+  // Snowfall particle system (Points, slow drift + sway, zero GC in loop)
+  const SNOW_COUNT = compactGpu ? 550 : 950;
+  const snowPositions = new Float32Array(SNOW_COUNT * 3);
+  const snowSpeeds = new Float32Array(SNOW_COUNT);
+  const snowPhases = new Float32Array(SNOW_COUNT);
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    snowPositions[i * 3] = (Math.random() - 0.5) * 130;
+    snowPositions[i * 3 + 1] = Math.random() * 40;
+    snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 92;
+    snowSpeeds[i] = 2.2 + Math.random() * 2.6;
+    snowPhases[i] = Math.random() * Math.PI * 2;
+  }
+  const snowGeo = new THREE.BufferGeometry();
+  snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPositions, 3));
+  const snowPoints = new THREE.Points(
+    snowGeo,
+    new THREE.PointsMaterial({
+      color: '#ffffff',
+      size: 0.42,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    }),
+  );
+  snowPoints.frustumCulled = false;
+  snowPoints.visible = initialWeather === 'snow';
+  group.add(snowPoints);
+
+  // Snow settled along the touchlines / behind the goals (snow weather only)
+  const settledSnowMat = new THREE.MeshStandardMaterial({ color: '#f4f9fd', roughness: 0.9 });
+  const settledSnow = new THREE.Group();
+  const snowStripLong = new THREE.BoxGeometry(PITCH_LENGTH + 10, 0.14, 2.6);
+  const snowStripShort = new THREE.BoxGeometry(2.6, 0.14, PITCH_WIDTH + 6);
+  [-HALF_W - 2.2, HALF_W + 2.2].forEach((z) => {
+    const strip = new THREE.Mesh(snowStripLong, settledSnowMat);
+    strip.position.set(0, 0.05, z);
+    settledSnow.add(strip);
+  });
+  [-HALF_L - 2.4, HALF_L + 2.4].forEach((x) => {
+    const strip = new THREE.Mesh(snowStripShort, settledSnowMat);
+    strip.position.set(x, 0.05, 0);
+    settledSnow.add(strip);
+  });
+  settledSnow.visible = initialWeather === 'snow';
+  group.add(settledSnow);
+
+  // Low fog banks drifting across the pitch edges (fog weather only)
+  const fogBanks: THREE.Mesh[] = [];
+  const fogBankMat = new THREE.MeshStandardMaterial({
+    color: '#e2e8f0',
+    transparent: true,
+    opacity: 0.16,
+    roughness: 1,
+    depthWrite: false,
+  });
+  for (let i = 0; i < 4; i++) {
+    const bank = new THREE.Mesh(new THREE.PlaneGeometry(72, 16), fogBankMat);
+    bank.rotation.x = -Math.PI / 2;
+    bank.position.set((i - 1.5) * 26, 1.1 + i * 0.55, i % 2 === 0 ? -HALF_W + 4 : HALF_W - 4);
+    bank.visible = initialWeather === 'fog';
+    group.add(bank);
+    fogBanks.push(bank);
+  }
+
   // Balanced 3-Point Stadium Lighting Rig (attached to group so rebuilding stadium cleans them up!)
   const hemiLight = new THREE.HemisphereLight('#93c5fd', '#14532d', 0.85);
   group.add(hemiLight);
@@ -597,10 +861,17 @@ export function buildStadium(
 
   const applyLightingAndWeather = () => {
     const rainy = currentWeather === 'rain';
+    const foggy = currentWeather === 'fog';
+    const snowy = currentWeather === 'snow';
     rainLines.visible = rainy;
-    // Wet grass reflects stadium floodlights with crisp sheen
-    pitchMat.roughness = rainy ? 0.38 : 0.88;
+    snowPoints.visible = snowy;
+    settledSnow.visible = snowy;
+    fogBanks.forEach((b) => (b.visible = foggy));
+    // Wet grass reflects stadium floodlights with crisp sheen; snow pales
+    // and roughens the pitch, fog leaves it untouched.
+    pitchMat.roughness = rainy ? 0.38 : snowy ? 0.96 : 0.88;
     pitchMat.metalness = rainy ? 0.08 : 0.0;
+    pitchMat.color.set(snowy ? '#cfe3d8' : '#ffffff');
 
     if (currentLighting === 'night') {
       const bg = new THREE.Color(rainy ? '#0b1526' : '#09101f');
@@ -642,6 +913,30 @@ export function buildStadium(
       rimLight.intensity = 0.65;
       floodlightMaterials.forEach((m) => (m.emissiveIntensity = rainy ? 1.3 : 0.25));
     }
+
+    // Fog weather: dense scene fog swallows the far stands at any hour and
+    // the floodlights burn through it; snow brightens the haze slightly.
+    if (foggy) {
+      const fogColor =
+        currentLighting === 'night'
+          ? '#334155'
+          : currentLighting === 'sunset'
+            ? '#6b5a63'
+            : '#aebfd0';
+      scene.background = new THREE.Color(fogColor);
+      scene.fog = new THREE.FogExp2(fogColor, 0.0115);
+      hemiLight.intensity = Math.max(hemiLight.intensity, 0.95);
+      floodlightMaterials.forEach((m) => (m.emissiveIntensity = 2.6));
+    } else if (snowy) {
+      const snowFog =
+        currentLighting === 'night'
+          ? '#1c2a3d'
+          : currentLighting === 'sunset'
+            ? '#4a3d4a'
+            : '#9db8cc';
+      scene.fog = new THREE.FogExp2(snowFog, 0.0052);
+      floodlightMaterials.forEach((m) => (m.emissiveIntensity = Math.max(m.emissiveIntensity, 1.6)));
+    }
   };
 
   const applyLighting = (mode: StadiumLighting) => {
@@ -668,9 +963,59 @@ export function buildStadium(
     adBoardTexture.offset.x = (elapsed * 0.045) % 1;
 
     cornerFlags.forEach((flag, idx) => {
-      const windMult = currentWeather === 'rain' ? 1.6 : 1.0;
+      // Rain whips the flags, coastal breeze keeps them lively, fog stills them.
+      const windMult =
+        currentWeather === 'rain'
+          ? 1.6
+          : currentWeather === 'fog'
+            ? 0.35
+            : currentWeather === 'snow'
+              ? 0.8
+              : pal.hasSea
+                ? 1.35
+                : 1.0;
       flag.rotation.y = Math.sin(elapsed * 4.2 * windMult + idx * 1.4) * 0.28 * windMult;
     });
+
+    // Coastal life: foam breathing on the shore, boats bobbing, lamp pulsing
+    seaFoamStrips.forEach((foam, i) => {
+      foam.position.z = -76 - i * 7 + Math.sin(elapsed * 0.55 + i * 1.3) * 1.6;
+    });
+    sailboats.forEach((boat, i) => {
+      boat.position.y = Math.sin(elapsed * 0.9 + i * 2.1) * 0.35;
+      boat.rotation.z = Math.sin(elapsed * 0.7 + i * 1.7) * 0.05;
+      boat.position.x += dt * (0.55 + i * 0.22);
+      if (boat.position.x > 150) boat.position.x = -150;
+    });
+    if (lighthouseLampMat) {
+      lighthouseLampMat.emissiveIntensity = 1.7 + Math.max(0, Math.sin(elapsed * 1.4)) * 2.2;
+    }
+
+    // Fog banks crawl slowly across the pitch edges
+    if (currentWeather === 'fog') {
+      fogBanks.forEach((bank, i) => {
+        bank.position.x += dt * (i % 2 === 0 ? 1.15 : -0.9);
+        if (bank.position.x > 62) bank.position.x = -62;
+        if (bank.position.x < -62) bank.position.x = 62;
+      });
+    }
+
+    // Falling snow with sideways sway
+    if (currentWeather === 'snow') {
+      const posAttr = snowGeo.getAttribute('position') as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      for (let i = 0; i < SNOW_COUNT; i++) {
+        const idx = i * 3;
+        arr[idx + 1] -= snowSpeeds[i] * dt;
+        arr[idx] += Math.sin(elapsed * 1.6 + snowPhases[i]) * dt * 1.4;
+        if (arr[idx + 1] < 0.15) {
+          arr[idx] = (Math.random() - 0.5) * 130;
+          arr[idx + 1] = 34 + Math.random() * 8;
+          arr[idx + 2] = (Math.random() - 0.5) * 92;
+        }
+      }
+      posAttr.needsUpdate = true;
+    }
 
     leftNet.position.x = -HALF_L - GOAL_DEPTH - Math.sin(elapsed * 26) * 0.42 * leftNetRipple;
     rightNet.position.x = HALF_L + GOAL_DEPTH + Math.sin(elapsed * 26) * 0.42 * rightNetRipple;
@@ -727,7 +1072,11 @@ export function buildStadium(
     const disposedTex = new Set<THREE.Texture>();
 
     group.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
+      if (
+        (obj as THREE.Mesh).isMesh ||
+        (obj as THREE.LineSegments).isLineSegments ||
+        (obj as THREE.Points).isPoints
+      ) {
         const m = obj as THREE.Mesh;
         if (m.geometry && !disposedGeos.has(m.geometry)) {
           disposedGeos.add(m.geometry);

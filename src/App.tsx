@@ -10,6 +10,14 @@ import {
   syncCareerToCloud,
 } from './game/cloudSync';
 import { FootballEngine, MatchStartOptions } from './game/engine';
+import {
+  GuestAction,
+  normalizeRoomCode,
+  OnlineErrorKind,
+  OnlineSession,
+  OnlineStatus,
+  onlineStatusText,
+} from './game/online';
 import { getClubName } from './game/i18n';
 import {
   advanceTournamentAfterPlayerMatch,
@@ -107,6 +115,237 @@ function ChampionsPitchApp() {
   const [cloudSynced, setCloudSynced] = useState(false);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
 
+  // ---- Online vs friend (room code, host-authoritative; see game/online.ts) ----
+  const [onlineOpen, setOnlineOpen] = useState(false);
+  const [onlineStatus, setOnlineStatus] = useState<OnlineStatus>('idle');
+  const [onlineError, setOnlineError] = useState<OnlineErrorKind | null>(null);
+  const [onlineRole, setOnlineRole] = useState<'host' | 'guest' | null>(null);
+  const [roomCode, setRoomCode] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [onlineRtt, setOnlineRtt] = useState<number | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
+  const sessionRef = useRef<OnlineSession | null>(null);
+  const onlineRoleRef = useRef<'host' | 'guest' | null>(null);
+  onlineRoleRef.current = onlineRole;
+  const onlineMatchRef = useRef(false);
+  const hudRef = useRef(hud);
+  hudRef.current = hud;
+  const guestInputRef = useRef({ moveX: 0, moveZ: 0, sprint: false, seq: 0 });
+  const guestInputSentAtRef = useRef(0);
+
+  const sendGuestInput = useCallback((force = false) => {
+    const now = performance.now();
+    if (!force && now - guestInputSentAtRef.current < 33) return;
+    guestInputSentAtRef.current = now;
+    const input = guestInputRef.current;
+    let { moveX, moveZ } = input;
+    // Behind-camera guest: joystick is camera-relative; convert to world
+    // axes for the away team's attack direction before sending to the host.
+    if (hudRef.current.cameraMode === 'behind') {
+      const dir = hudRef.current.half === 1 ? -1 : 1; // away attack dir
+      const wx = -moveZ * dir;
+      const wz = moveX * dir;
+      moveX = wx;
+      moveZ = wz;
+    }
+    sessionRef.current?.send({
+      type: 'input',
+      input: { moveX, moveZ, sprint: input.sprint, seq: ++input.seq },
+    });
+  }, []);
+
+  const sendGuestAction = useCallback((action: GuestAction) => {
+    sessionRef.current?.send({ type: 'action', action });
+  }, []);
+
+  const ensureOnlineSession = useCallback((): OnlineSession => {
+    if (sessionRef.current) return sessionRef.current;
+    const session = new OnlineSession({
+      onStatus: (status, errorKind) => {
+        setOnlineStatus(status);
+        setOnlineError(errorKind);
+        if ((status === 'disconnected' || status === 'error') && onlineMatchRef.current) {
+          // Friend dropped mid-match: guest returns to menu; host keeps
+          // playing the same match against the AI (away control reverts).
+          onlineMatchRef.current = false;
+          if (onlineRoleRef.current === 'guest') engineRef.current?.returnToMenu();
+          engineRef.current?.setOnlineRole('off');
+        }
+      },
+      onRtt: (rtt) => setOnlineRtt(rtt),
+      onMessage: (msg) => {
+        const engine = engineRef.current;
+        if (!engine) return;
+        if (onlineRoleRef.current === 'host') {
+          if (msg.type === 'input') engine.applyGuestInput(msg.input);
+          else if (msg.type === 'action') engine.applyGuestAction(msg.action);
+          else if (msg.type === 'toMenu') {
+            engine.applyGuestInput({ moveX: 0, moveZ: 0, sprint: false, seq: 0 });
+          }
+          return;
+        }
+        if (onlineRoleRef.current !== 'guest') return;
+        if (msg.type === 'start') {
+          const home =
+            CLUBS.find((c) => c.id === msg.config.homeClubId) ?? CLUBS[0];
+          const away =
+            CLUBS.find((c) => c.id === msg.config.awayClubId) ?? CLUBS[2];
+          setLastCoinsEarned(null);
+          setLastRewards(null);
+          matchContextRef.current = { kind: 'friendly' };
+          onlineMatchRef.current = true;
+          engine.setOnlineRole('guest');
+          engine.startNewMatch(home, away, msg.config.difficulty, msg.config.halfMinutes, {
+            weather: msg.config.weather,
+            stadiumTheme: msg.config.stadiumTheme,
+          });
+          setOnlineOpen(false);
+        } else if (msg.type === 'snapshot') {
+          if (onlineMatchRef.current) engine.applyOnlineSnapshot(msg.snapshot);
+        } else if (msg.type === 'toMenu') {
+          onlineMatchRef.current = false;
+          engine.returnToMenu();
+          engine.setOnlineRole('off');
+        }
+      },
+    });
+    sessionRef.current = session;
+    return session;
+  }, []);
+
+  const handleCreateRoom = useCallback(async () => {
+    setCodeCopied(false);
+    setOnlineRole('host');
+    try {
+      const code = await ensureOnlineSession().hostRoom();
+      setRoomCode(code);
+    } catch {
+      // Status line already shows the reason.
+    }
+  }, [ensureOnlineSession]);
+
+  const handleJoinRoom = useCallback(async () => {
+    setOnlineRole('guest');
+    try {
+      await ensureOnlineSession().joinRoom(joinCode);
+      setRoomCode(normalizeRoomCode(joinCode));
+    } catch {
+      // Status line already shows the reason.
+    }
+  }, [ensureOnlineSession, joinCode]);
+
+  const handleLeaveOnline = useCallback(() => {
+    sessionRef.current?.close();
+    if (onlineRoleRef.current === 'guest' && onlineMatchRef.current) {
+      engineRef.current?.returnToMenu();
+    }
+    onlineMatchRef.current = false;
+    engineRef.current?.setOnlineRole('off');
+    setOnlineRole(null);
+    setRoomCode('');
+    setOnlineRtt(null);
+    setOnlineOpen(false);
+  }, []);
+
+  const handleStartOnlineMatch = useCallback(() => {
+    const engine = engineRef.current;
+    const session = sessionRef.current;
+    if (!engine || !session?.connected) return;
+    const home = hudRef.current.homeClub;
+    const away = hudRef.current.awayClub;
+    const weather = profileRef.current.preferredWeather || 'clear';
+    const stadiumTheme = profileRef.current.preferredStadium || 'european';
+    setLastCoinsEarned(null);
+    setLastRewards(null);
+    matchContextRef.current = { kind: 'friendly' };
+    onlineMatchRef.current = true;
+    engine.setOnlineRole('host');
+    engine.startNewMatch(home, away, 'medium', 3, { weather, stadiumTheme });
+    session.send({
+      type: 'start',
+      config: {
+        homeClubId: home.id,
+        awayClubId: away.id,
+        difficulty: 'medium',
+        halfMinutes: 3,
+        weather,
+        stadiumTheme,
+      },
+    });
+    setOnlineOpen(false);
+  }, []);
+
+  // Host streams authoritative snapshots at ~20 Hz during the match.
+  useEffect(() => {
+    if (onlineRole !== 'host' || onlineStatus !== 'connected') return;
+    const timer = window.setInterval(() => {
+      if (!onlineMatchRef.current || hudRef.current.phase === 'menu') return;
+      const engine = engineRef.current;
+      if (engine) {
+        sessionRef.current?.send({ type: 'snapshot', snapshot: engine.getOnlineSnapshot() });
+      }
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [onlineRole, onlineStatus]);
+
+  // Guest input heartbeat (also keeps the host's stale-input failsafe fed).
+  useEffect(() => {
+    if (onlineRole !== 'guest' || onlineStatus !== 'connected') return;
+    const timer = window.setInterval(() => {
+      if (onlineMatchRef.current) sendGuestInput(true);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [onlineRole, onlineStatus, sendGuestInput]);
+
+  // Guest keyboard: same keys as solo, but sent to the host.
+  useEffect(() => {
+    if (onlineRole !== 'guest' || onlineStatus !== 'connected') return;
+    const keys = new Set<string>();
+    const updateMove = () => {
+      let x = 0;
+      let z = 0;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) z -= 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) z += 1;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) x -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) x += 1;
+      guestInputRef.current.moveX = x;
+      guestInputRef.current.moveZ = z;
+      guestInputRef.current.sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+      engineRef.current?.setVirtualInput({ moveX: x, moveZ: z, sprint: guestInputRef.current.sprint });
+      sendGuestInput();
+    };
+    const isFormTarget = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      return t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA';
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isFormTarget(e) || !onlineMatchRef.current) return;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) {
+        e.preventDefault();
+      }
+      keys.add(e.code);
+      updateMove();
+      if (e.repeat) return;
+      if (e.code === 'Space' || e.code === 'KeyL') sendGuestAction('shootStart');
+      else if (e.code === 'KeyJ' || e.code === 'KeyX' || e.code === 'Enter') sendGuestAction('pass');
+      else if (e.code === 'KeyK' || e.code === 'KeyC') sendGuestAction('lob');
+      else if (e.code === 'KeyV' || e.code === 'KeyF') sendGuestAction('skill');
+      else if (e.code === 'KeyQ' || e.code === 'KeyE' || e.code === 'Tab') sendGuestAction('switch');
+      else if (e.code === 'Escape' || e.code === 'KeyP') sendGuestAction('pause');
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keys.delete(e.code);
+      updateMove();
+      if (e.code === 'Space' || e.code === 'KeyL') sendGuestAction('shootRelease');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [onlineRole, onlineStatus, sendGuestAction, sendGuestInput]);
+
   const refreshLeaderboard = useCallback(async () => {
     try {
       const rows = await fetchGlobalLeaderboard();
@@ -199,6 +438,9 @@ function ChampionsPitchApp() {
         setHud(snapshot);
       },
       (homeClub, awayClub, homeStats, awayStats, difficulty, penHome, penAway, isKnockout) => {
+        // Online guest: the result belongs to the host's home team, not to
+        // this player's career — never record it here.
+        if (onlineRoleRef.current === 'guest' && onlineMatchRef.current) return;
         const curProfile = profileRef.current;
         const curLang = curProfile.language || 'ar';
 
@@ -372,6 +614,17 @@ function ChampionsPitchApp() {
     engineRef.current?.substitutePlayer(outPlayerId, benchIndex);
   }, []);
 
+  const handleReturnToMenu = useCallback(() => {
+    setShowRulesModal(false);
+    if (onlineMatchRef.current && onlineRoleRef.current) {
+      // Keep the room connected for a rematch; only the match ends.
+      onlineMatchRef.current = false;
+      sessionRef.current?.send({ type: 'toMenu' });
+    }
+    engineRef.current?.returnToMenu();
+    engineRef.current?.setOnlineRole('off');
+  }, []);
+
   const handleSignInGoogle = useCallback(async () => {
     try {
       await signInWithGoogle();
@@ -436,23 +689,52 @@ function ChampionsPitchApp() {
           onWeatherChange={handleWeatherChange}
           onTacticChange={handleTacticChange}
           onSubstitute={handleSubstitute}
-          onSkipReplay={() => engineRef.current?.skipReplay()}
-          onTogglePause={() => engineRef.current?.togglePause()}
-          onReturnToMenu={() => engineRef.current?.returnToMenu()}
+          onSkipReplay={() =>
+            onlineRole === 'guest' ? sendGuestAction('skipReplay') : engineRef.current?.skipReplay()
+          }
+          onTogglePause={() =>
+            onlineRole === 'guest' ? sendGuestAction('pause') : engineRef.current?.togglePause()
+          }
+          onReturnToMenu={handleReturnToMenu}
           onOpenRules={() => {
             if (!hud.isPaused && hud.phase === 'playing') {
               engineRef.current?.togglePause();
             }
             setShowRulesModal(true);
           }}
-          onPassOrSwitch={() => engineRef.current?.triggerPassOrSwitch()}
-          onLobOrTackle={() => engineRef.current?.triggerLobOrTackle()}
-          onSkillMove={() => engineRef.current?.triggerSkillMove()}
-          onShootStart={() => engineRef.current?.triggerShootStart()}
-          onShootRelease={() => engineRef.current?.triggerShootRelease()}
-          onSwitchPlayer={() => engineRef.current?.switchControlledPlayer()}
-          onVirtualMove={(x, z) => engineRef.current?.setVirtualInput({ moveX: x, moveZ: z })}
-          onVirtualSprint={(sprint) => engineRef.current?.setVirtualInput({ sprint })}
+          onPassOrSwitch={() =>
+            onlineRole === 'guest' ? sendGuestAction('pass') : engineRef.current?.triggerPassOrSwitch()
+          }
+          onLobOrTackle={() =>
+            onlineRole === 'guest' ? sendGuestAction('lob') : engineRef.current?.triggerLobOrTackle()
+          }
+          onSkillMove={() =>
+            onlineRole === 'guest' ? sendGuestAction('skill') : engineRef.current?.triggerSkillMove()
+          }
+          onShootStart={() =>
+            onlineRole === 'guest' ? sendGuestAction('shootStart') : engineRef.current?.triggerShootStart()
+          }
+          onShootRelease={() =>
+            onlineRole === 'guest' ? sendGuestAction('shootRelease') : engineRef.current?.triggerShootRelease()
+          }
+          onSwitchPlayer={() =>
+            onlineRole === 'guest' ? sendGuestAction('switch') : engineRef.current?.switchControlledPlayer()
+          }
+          onVirtualMove={(x, z) => {
+            engineRef.current?.setVirtualInput({ moveX: x, moveZ: z });
+            if (onlineRole === 'guest') {
+              guestInputRef.current.moveX = x;
+              guestInputRef.current.moveZ = z;
+              sendGuestInput();
+            }
+          }}
+          onVirtualSprint={(sprint) => {
+            engineRef.current?.setVirtualInput({ sprint });
+            if (onlineRole === 'guest') {
+              guestInputRef.current.sprint = sprint;
+              sendGuestInput(true);
+            }
+          }}
         />
       )}
 
@@ -486,13 +768,175 @@ function ChampionsPitchApp() {
         onSignInGoogle={handleSignInGoogle}
         onSignOut={handleSignOut}
         onRefreshLeaderboard={refreshLeaderboard}
-        onStartSecondHalf={() => engineRef.current?.startSecondHalf()}
-        onResumePause={() => engineRef.current?.togglePause()}
-        onReturnToMenu={() => {
-          setShowRulesModal(false);
-          engineRef.current?.returnToMenu();
-        }}
+        onStartSecondHalf={() =>
+          onlineRole === 'guest' ? sendGuestAction('secondHalf') : engineRef.current?.startSecondHalf()
+        }
+        onResumePause={() =>
+          onlineRole === 'guest' ? sendGuestAction('pause') : engineRef.current?.togglePause()
+        }
+        onReturnToMenu={handleReturnToMenu}
       />
+
+      {/* Online vs friend: entry (menu), live pill (match), room panel */}
+      {hud.phase === 'menu' && !onlineOpen && (
+        <button
+          type="button"
+          onClick={() => setOnlineOpen(true)}
+          className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-full border border-sky-300/50 bg-sky-600/95 px-5 py-2.5 text-sm font-extrabold text-white shadow-2xl hover:bg-sky-500"
+        >
+          🌐 {lang === 'ar' ? 'أونلاين ضد صديق' : 'Online vs Friend'}
+          {onlineStatus === 'connected' ? ' • ✓' : ''}
+        </button>
+      )}
+
+      {onlineRole && onlineStatus === 'connected' && hud.phase !== 'menu' && (
+        <div className="fixed left-1/2 top-[4.5rem] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-sky-300/40 bg-[#0e1729]/90 px-3 py-1 text-[11px] font-bold text-sky-100 shadow-xl">
+          <span>
+            🌐 {roomCode} •{' '}
+            {onlineRole === 'host'
+              ? lang === 'ar' ? 'أنت المضيف' : 'You host'
+              : lang === 'ar' ? 'أنت الضيف' : 'You are guest'}
+            {onlineRtt !== null ? ` • ${onlineRtt}ms` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={handleLeaveOnline}
+            className="rounded-full bg-rose-600/90 px-2 py-0.5 text-white hover:bg-rose-500"
+          >
+            {lang === 'ar' ? 'مغادرة' : 'Leave'}
+          </button>
+        </div>
+      )}
+
+      {onlineOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-sky-300/30 bg-[#0e1729] p-5 text-slate-100 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-extrabold text-white">
+                🌐 {lang === 'ar' ? 'أونلاين ضد صديق' : 'Online vs Friend'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setOnlineOpen(false)}
+                className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-bold hover:bg-white/20"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-slate-300">
+              {lang === 'ar'
+                ? 'بدون حساب: أنشئ غرفة وشارك الرمز، أو ادخل رمز صديقك. المضيف يحاكي المباراة والضيف يتحكم بالفريق الثاني — أبقِ الصفحة مفتوحة طوال المباراة.'
+                : 'No account: create a room and share the code, or enter your friend\'s code. The host simulates the match and the guest controls the other team — keep this page open.'}
+            </p>
+            <div
+              className={`mt-3 rounded-lg px-3 py-2 text-center text-xs font-bold ${
+                onlineStatus === 'connected'
+                  ? 'bg-emerald-600/25 text-emerald-200'
+                  : onlineStatus === 'error'
+                    ? 'bg-rose-600/25 text-rose-200'
+                    : 'bg-white/10 text-slate-200'
+              }`}
+            >
+              {onlineStatusText(onlineStatus, lang, onlineError)}
+              {onlineStatus === 'connected' && onlineRtt !== null ? ` • ${onlineRtt}ms` : ''}
+            </div>
+
+            {(onlineStatus === 'idle' ||
+              onlineStatus === 'error' ||
+              onlineStatus === 'disconnected') && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleCreateRoom()}
+                  className="mt-4 w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-extrabold text-white hover:bg-sky-500"
+                >
+                  {lang === 'ar' ? 'إنشاء غرفة جديدة' : 'Create a room'}
+                </button>
+                <div className="my-3 flex items-center gap-2 text-[11px] text-slate-400">
+                  <span className="h-px flex-1 bg-white/15" />
+                  {lang === 'ar' ? 'أو انضم برمز صديقك' : 'or join with a code'}
+                  <span className="h-px flex-1 bg-white/15" />
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={joinCode}
+                    onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
+                    placeholder="ABCDE"
+                    dir="ltr"
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    className="min-w-0 flex-1 rounded-xl border border-white/20 bg-black/40 px-3 py-3 text-center text-lg font-extrabold tracking-[0.3em] text-white outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={joinCode.length !== 5}
+                    onClick={() => void handleJoinRoom()}
+                    className="rounded-xl bg-emerald-600 px-4 py-3 text-sm font-extrabold text-white hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    {lang === 'ar' ? 'انضمام' : 'Join'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {onlineRole === 'host' && roomCode &&
+              (onlineStatus === 'waiting' || onlineStatus === 'connected') && (
+                <div className="mt-4 text-center">
+                  <div className="text-[11px] font-bold text-slate-300">
+                    {lang === 'ar' ? 'رمز الغرفة — شاركه مع صديقك' : 'Room code — share it with your friend'}
+                  </div>
+                  <div
+                    dir="ltr"
+                    className="mt-1 rounded-xl border border-sky-300/40 bg-black/40 py-3 text-3xl font-black tracking-[0.35em] text-sky-200"
+                  >
+                    {roomCode}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(roomCode).catch(() => {});
+                      setCodeCopied(true);
+                    }}
+                    className="mt-2 rounded-lg bg-white/10 px-3 py-1.5 text-xs font-bold hover:bg-white/20"
+                  >
+                    {codeCopied
+                      ? lang === 'ar' ? 'تم النسخ ✓' : 'Copied ✓'
+                      : lang === 'ar' ? 'نسخ الرمز' : 'Copy code'}
+                  </button>
+                </div>
+              )}
+
+            {onlineStatus === 'connected' && onlineRole === 'host' && (
+              <button
+                type="button"
+                onClick={handleStartOnlineMatch}
+                className="mt-4 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-extrabold text-white hover:bg-emerald-500"
+              >
+                ▶ {getClubName(hud.homeClub, lang)} × {getClubName(hud.awayClub, lang)}
+                {' — '}
+                {lang === 'ar' ? 'ابدأ المباراة (٣ دقائق للشوط)' : 'Start match (3-min halves)'}
+              </button>
+            )}
+            {onlineStatus === 'connected' && onlineRole === 'guest' && (
+              <p className="mt-4 text-center text-xs font-bold text-slate-200">
+                {lang === 'ar'
+                  ? `متصل بغرفة ${roomCode} — بانتظار المضيف يبدأ المباراة، وستتحكم بـ${getClubName(hud.awayClub, lang)}`
+                  : `Connected to room ${roomCode} — waiting for the host to start; you control the away team`}
+              </p>
+            )}
+
+            {onlineRole && onlineStatus !== 'idle' && (
+              <button
+                type="button"
+                onClick={handleLeaveOnline}
+                className="mt-4 w-full rounded-xl bg-rose-600/85 px-4 py-2.5 text-sm font-extrabold text-white hover:bg-rose-500"
+              >
+                {lang === 'ar' ? 'مغادرة الغرفة' : 'Leave room'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </main>
   );
 }
