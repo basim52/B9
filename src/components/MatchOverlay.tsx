@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
+  Clapperboard,
   Cloud,
   CloudFog,
   CloudRain,
@@ -46,6 +47,7 @@ import {
   getLeagueOpponentId,
 } from '../game/retention';
 import { saveResultCardPng, shareResultCardPng } from '../game/resultCard';
+import { gpGameStart, gpInit, gpLoaded, gpRewarded, isGamePix } from '../game/gamepix';
 import {
   createTournamentBracket,
   getNextTournamentOpponentId,
@@ -192,12 +194,34 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   const [halfMinutes, setHalfMinutes] = useState<2 | 3 | 5>(profile.preferredHalfMinutes);
   const [managerInput, setManagerInput] = useState<string>(profile.managerName);
   const [customDraft, setCustomDraft] = useState<CustomClubConfig>(profile.customClub);
+  // GamePix rewarded ad (button carries video icon + "Ad" label; only
+  // rendered inside GamePix where the SDK exists, never on Vercel).
+  const [adBusy, setAdBusy] = useState(false);
+  const [adMsg, setAdMsg] = useState<string | null>(null);
+  useEffect(() => {
+    gpInit();
+    gpLoaded();
+  }, []);
+  const handleRewardedAd = async () => {
+    if (adBusy) return;
+    setAdBusy(true);
+    setAdMsg(null);
+    const ok = await gpRewarded();
+    setAdBusy(false);
+    if (ok) {
+      onUpdateProfile({ ...profile, coins: profile.coins + 100 });
+      setAdMsg(lang === 'ar' ? '+100 عملة!' : '+100 coins!');
+    } else {
+      setAdMsg(lang === 'ar' ? 'الإعلان غير متاح الآن' : 'Ad unavailable now');
+    }
+  };
 
   const baseHome = CLUBS.find((c) => c.id === homeClubId) || CLUBS[0];
   const selectedHome = buildEffectiveHomeClub(baseHome, profile.customClub, profile.upgrades, profile.playerStars);
   const selectedAway = CLUBS.find((c) => c.id === awayClubId) || CLUBS[2];
 
   const handleLaunchMatch = () => {
+    gpGameStart();
     const updated: CareerProfile = {
       ...profile,
       managerName: managerInput.trim() || profile.managerName,
@@ -750,6 +774,21 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
               <Coins className="h-3.5 w-3.5" />
               <span className="font-scoreboard">{profile.coins}</span>
             </div>
+            {isGamePix() && (
+              <button
+                type="button"
+                onClick={handleRewardedAd}
+                disabled={adBusy}
+                className="flex shrink-0 items-center gap-1.5 rounded-md border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-xs font-extrabold text-amber-200 hover:bg-amber-500/35 disabled:opacity-50 whitespace-nowrap"
+              >
+                <Clapperboard className="h-3.5 w-3.5" />
+                <span>Ad</span>
+                <span>{lang === 'ar' ? '+100 عملة' : '+100 coins'}</span>
+              </button>
+            )}
+            {adMsg && (
+              <span className="shrink-0 text-xs font-bold text-amber-200">{adMsg}</span>
+            )}
           </div>
 
           <nav className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-black/35 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
