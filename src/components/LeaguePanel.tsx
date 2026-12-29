@@ -219,7 +219,7 @@ export const LeaguePanel: React.FC<LeaguePanelProps> = ({
             </span>
           </div>
         </div>
-        <div className="overflow-x-auto rounded-xl border border-white/10">
+        <div className="overflow-x-auto menu-scroll-x rounded-xl border border-white/10">
           <table className="w-full table-fixed text-xs sm:text-sm">
             <colgroup>
               <col className="w-[7%]" /><col className="w-[38%]" />

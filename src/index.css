@@ -17,7 +17,7 @@
     font-family: var(--font-sans);
     background-color: #070b14;
     color: #f1f5f9;
-    touch-action: none;
+    overscroll-behavior: none;
   }
 }
 
@@ -69,4 +69,32 @@
   .hud-bottom { padding: 0 14px 10px; }
   .hud-joystick { transform: scale(0.78); transform-origin: bottom left; }
   .hud-actions { transform: scale(0.8); transform-origin: bottom right; }
+}
+
+/* Menu/panel touch scrolling (GamePix rejection fix): root no longer
+   sets touch-action:none, which killed every menu scroll on phones.
+   Scrollable panels explicitly allow vertical pan with momentum;
+   gameplay surfaces opt back into touch-none individually. */
+.menu-scroll {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.menu-scroll-x {
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+/* Short landscape phones: compact landing so Play Now is visible
+   without scrolling (844x390 and similar). */
+@media (orientation: landscape) and (max-height: 500px) {
+  .landing-wrap { padding-top: 8px; padding-bottom: 8px; justify-content: flex-start; }
+  .landing-lang { margin-bottom: 6px; }
+  .landing-card { padding: 12px 20px; }
+  .landing-tagline { margin-top: 6px; font-size: 12px; line-height: 1.4; }
+  .landing-features { margin-top: 10px; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .landing-features > div { padding: 6px 8px; }
+  .landing-play { margin-top: 10px; padding-top: 10px; padding-bottom: 10px; font-size: 17px; }
+  .landing-controls { margin-top: 6px; }
 }

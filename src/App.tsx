@@ -679,7 +679,7 @@ function ChampionsPitchApp() {
     <main className="relative h-full w-full overflow-hidden bg-[#09101f]">
       <div
         ref={canvasMountRef}
-        className="h-full w-full bg-[#09101f]"
+        className="h-full w-full touch-none bg-[#09101f]"
         aria-label={lang === 'ar' ? 'ملعب كرة القدم ثلاثي الأبعاد' : '3D Football Stadium'}
       />
 

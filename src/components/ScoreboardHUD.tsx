@@ -429,7 +429,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
           <div
             role="dialog"
             aria-label={t.camPanelTitle}
-            className="hud-cam-panel pointer-events-auto fixed end-3 top-[7.5rem] z-40 max-h-[calc(100dvh-8.5rem)] w-[min(19rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-white/15 bg-[#0a1220]/96 p-3 shadow-2xl sm:top-[4.25rem]"
+            className="hud-cam-panel pointer-events-auto fixed end-3 top-[7.5rem] z-40 max-h-[calc(100dvh-8.5rem)] w-[min(19rem,calc(100vw-1.5rem))] overflow-y-auto menu-scroll rounded-xl border border-white/15 bg-[#0a1220]/96 p-3 shadow-2xl sm:top-[4.25rem]"
           >
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-extrabold text-white">
@@ -671,7 +671,7 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
       {/* Live Substitutions Modal */}
       {subsOpen && (
         <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
-          <div className="max-h-[88vh] w-full max-w-xl overflow-y-auto rounded-xl border border-white/15 bg-[#0c1424] p-5 text-slate-100 shadow-2xl">
+          <div className="max-h-[88vh] w-full max-w-xl overflow-y-auto menu-scroll rounded-xl border border-white/15 bg-[#0c1424] p-5 text-slate-100 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div>
                 <h3 className="text-lg font-extrabold text-white">{t.subsModalTitle}</h3>

@@ -403,7 +403,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   if (showRulesModal) {
     return (
       <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
-        <div className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-white/15 bg-[#0c1424] p-6 text-slate-100 shadow-2xl">
+        <div className="max-h-[88vh] w-full max-w-2xl overflow-y-auto menu-scroll rounded-xl border border-white/15 bg-[#0c1424] p-6 text-slate-100 shadow-2xl">
           <div className="flex items-center justify-between border-b border-white/10 pb-4">
             <div>
               <h2 className="text-xl font-extrabold text-white">{t.rulesModalTitle}</h2>
@@ -550,7 +550,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
 
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/78 p-4">
-        <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-white/15 bg-[#0c1424] p-6 shadow-2xl">
+        <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto menu-scroll rounded-xl border border-white/15 bg-[#0c1424] p-6 shadow-2xl">
           <div className="text-center">
             <div className="text-xs font-semibold text-emerald-400">
               {hud.phase === 'halftime' ? t.halftimeTag : t.fulltimeTag}
@@ -631,7 +631,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
           {hud.events.length > 0 && (
             <div className="mt-5 border-t border-white/10 pt-4">
               <div className="mb-2 text-xs font-bold text-slate-300">{t.highlightsTitle}</div>
-              <div className="max-h-28 space-y-1.5 overflow-y-auto text-xs text-slate-300">
+              <div className="max-h-28 space-y-1.5 overflow-y-auto menu-scroll text-xs text-slate-300">
                 {hud.events.slice(0, 6).map((ev) => (
                   <div key={ev.id} className="flex items-center justify-between">
                     <span>{ev.description}</span>
@@ -791,7 +791,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
             )}
           </div>
 
-          <nav className="order-last flex w-full min-w-0 max-w-full basis-full items-center gap-1 overflow-x-auto rounded-lg bg-black/35 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <nav className="order-last flex w-full min-w-0 max-w-full basis-full items-center gap-1 overflow-x-auto menu-scroll-x rounded-lg bg-black/35 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {(
               [
                 { id: 'match', label: t.tabMatch },
@@ -831,7 +831,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
         </header>
 
         {/* Scrollable Panel Body */}
-        <div className="flex-1 overflow-y-auto p-4 pb-20 sm:p-6 sm:pb-20">
+        <div className="flex-1 overflow-y-auto menu-scroll p-4 pb-20 sm:p-6 sm:pb-20">
           {/* TAB 1: QUICK MATCH */}
           {activeTab === 'match' && (
             <div className="space-y-5">
@@ -1727,7 +1727,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                       {t.leaderboardEmpty}
                     </div>
                   ) : (
-                    <div className="max-h-64 overflow-y-auto rounded-lg border border-white/10 bg-black/25 text-xs">
+                    <div className="max-h-64 overflow-y-auto menu-scroll rounded-lg border border-white/10 bg-black/25 text-xs">
                       <div className="grid grid-cols-12 border-b border-white/10 bg-white/[0.04] px-3 py-2 font-bold text-slate-400">
                         <span className="col-span-1">{t.colRank}</span>
                         <span className="col-span-5">{t.colManager}</span>
@@ -1840,7 +1840,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
                         {t.noMatchesYet}
                       </div>
                     ) : (
-                      <div className="max-h-36 divide-y divide-white/10 overflow-y-auto rounded-lg border border-white/10 bg-black/25 text-xs">
+                      <div className="max-h-36 divide-y divide-white/10 overflow-y-auto menu-scroll rounded-lg border border-white/10 bg-black/25 text-xs">
                         {profile.history.map((m) => (
                           <div
                             key={m.id}

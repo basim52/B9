@@ -103,7 +103,7 @@ export const Joystick360: React.FC<Joystick360Props> = ({ onChange, size = 132 }
       onPointerCancel={handlePointerUp}
       onLostPointerCapture={resetStick}
       style={{ width: size, height: size, touchAction: 'none' }}
-      className="relative flex cursor-grab items-center justify-center rounded-full border-2 border-white/20 bg-[#0a1220]/78 shadow-2xl select-none active:cursor-grabbing"
+      className="relative flex touch-none cursor-grab items-center justify-center rounded-full border-2 border-white/20 bg-[#0a1220]/78 shadow-2xl select-none active:cursor-grabbing"
     >
       {/* Subtle 360° directional guide ticks */}
       <svg
