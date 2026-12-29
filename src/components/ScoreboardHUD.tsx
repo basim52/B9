@@ -415,9 +415,9 @@ export const ScoreboardHUD: React.FC<ScoreboardHUDProps> = ({
         {/* Live Bilingual Commentator Caption Ticker */}
         {commentatorEnabled && hud.commentaryText && (
           <div className="hud-commentary pointer-events-none flex justify-center">
-            <div className="flex max-w-2xl items-center gap-2 rounded-md border border-white/12 bg-[#09111f]/90 px-3.5 py-1.5 text-xs font-semibold text-slate-100 shadow-lg">
+            <div className="mx-2 flex max-w-[calc(100vw-1rem)] items-center gap-2 rounded-md sm:max-w-2xl border border-white/12 bg-[#09111f]/90 px-3.5 py-1.5 text-xs font-semibold text-slate-100 shadow-lg">
               <Mic className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              <span className="truncate sm:whitespace-normal">{hud.commentaryText}</span>
+              <span className="text-center leading-snug">{hud.commentaryText}</span>
             </div>
           </div>
         )}

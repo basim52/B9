@@ -2736,13 +2736,18 @@ export class FootballEngine {
         // No stick aim: pick the far corner away from the keeper instead of
         // blasting straight at him.
         const farSide = gk && gk.pos.z > 0 ? -1 : 1;
-        aimZ = farSide * GOAL_WIDTH * 0.34;
+        const aiJitter =
+          shooter === this.controlledPlayer || shooter === this.remoteControlled
+            ? 0
+            : 1.3;
+        aimZ =
+          farSide * GOAL_WIDTH * 0.34 + (Math.random() - 0.5) * 2 * aiJitter;
       }
     } else {
       // AI aims at the far corner too; difficulty only shrinks the error.
       const farSide = gk && gk.pos.z > 0 ? -1 : 1;
       const jitter =
-        this.difficulty === 'hard' ? 0.55 : this.difficulty === 'medium' ? 0.95 : 1.45;
+        this.difficulty === 'hard' ? 0.9 : this.difficulty === 'medium' ? 1.6 : 2.2;
       aimZ = farSide * GOAL_WIDTH * 0.33 + (Math.random() - 0.5) * 2 * jitter;
     }
 
@@ -3570,8 +3575,8 @@ export class FootballEngine {
     const pass = this.chooseAiPass(p, mustAct || teamStale);
 
     const clearShot =
-      (goalDist < 23 && shootScore >= 2.15) ||
-      (finalThird && goalDist < 26 && shootScore >= 2.5) ||
+      (goalDist < 23 && shootScore >= 2.4) ||
+      (finalThird && goalDist < 26 && shootScore >= 2.75) ||
       (mustAct && goalDist < 28 && shootScore >= 1.25);
     if (clearShot) {
       const power = THREE.MathUtils.clamp(
@@ -5442,10 +5447,14 @@ export class FootballEngine {
       if (this.disposed) return;
 
       const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+      // Catch up to real time in fixed substeps: a single clamped dt made
+      // the whole match (and its clock) run in slow motion whenever the
+      // frame rate dipped on a phone.
+      const frameDt = Math.min(0.5, Math.max(0.001, (now - this.lastTime) / 1000));
       this.lastTime = now;
-
-      this.updateSimulation(dt);
+      const steps = Math.max(1, Math.ceil(frameDt / (1 / 60)));
+      const dt = frameDt / steps;
+      for (let i = 0; i < steps; i++) this.updateSimulation(dt);
       if (!this.contextLost) {
         try {
           this.renderer.render(this.scene, this.camera);

@@ -16,6 +16,8 @@ type GamePixSdk = {
   };
   rewardAd?: () => Promise<{ success?: boolean }>;
   interstitialAd?: () => Promise<unknown>;
+  soundOn?: () => void;
+  soundOff?: () => void;
   events?: { on?: (name: string, cb: () => void) => void };
   addEventListener?: (name: string, cb: () => void) => void;
 };
@@ -44,10 +46,27 @@ let initDone = false;
 let loadedDone = false;
 let started = false;
 let adBusy = false;
+let muteHandler: ((muted: boolean) => void) | null = null;
+
+/** Register the game's mute switch so GamePix soundOn/soundOff can drive it. */
+export function gpSetMuteHandler(fn: (muted: boolean) => void): void {
+  muteHandler = fn;
+  declareSoundHandlers();
+}
+
+function declareSoundHandlers(): void {
+  const s = sdk();
+  if (!s) return;
+  safe(() => {
+    s.soundOff = () => muteHandler?.(true);
+    s.soundOn = () => muteHandler?.(false);
+  });
+}
 
 export function gpInit(): void {
   if (initDone) return;
   initDone = true;
+  declareSoundHandlers();
   const s = sdk();
   if (!s) return;
   safe(() => {

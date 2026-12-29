@@ -10,6 +10,7 @@ import {
   syncCareerToCloud,
 } from './game/cloudSync';
 import { FootballEngine, MatchStartOptions } from './game/engine';
+import { gpSetMuteHandler } from './game/gamepix';
 import {
   GuestAction,
   normalizeRoomCode,
@@ -571,6 +572,16 @@ function ChampionsPitchApp() {
     },
     [],
   );
+
+  useEffect(() => {
+    gpSetMuteHandler((nextMuted) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      engine.audio.setMuted(nextMuted);
+      engine.commentator.setMuted(nextMuted);
+      setMuted(nextMuted);
+    });
+  }, []);
 
   const handleToggleMute = useCallback(() => {
     const engine = engineRef.current;
