@@ -363,6 +363,56 @@ export function createJerseyTexture(
     ctx.fillText('B9', x, 140);
   }
 
+  // Fabric realism over the print: fine weave grain, soft vertical fold
+  // shading (darker valleys, lit ridges) and gentle chest modelling so the
+  // shirt reads as cloth on a body, not a printed tube. Drawn last with low
+  // alpha so numbers/crest stay crisp underneath.
+  const randState = { v: 987654321 };
+  const rand = () => {
+    randState.v = (randState.v * 1664525 + 1013904223) >>> 0;
+    return randState.v / 4294967296;
+  };
+  for (let i = 0; i < 9000; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)';
+    ctx.fillRect(rand() * w, rand() * h, 1.4, 1.4);
+  }
+  for (let x = 6; x < w; x += 17) {
+    const fold = ctx.createLinearGradient(x - 5, 0, x + 6, 0);
+    fold.addColorStop(0, 'rgba(0,0,0,0)');
+    fold.addColorStop(0.45, 'rgba(0,0,0,0.10)');
+    fold.addColorStop(0.62, 'rgba(255,255,255,0.07)');
+    fold.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = fold;
+    ctx.fillRect(x - 5, 30, 11, h - 48);
+  }
+  // Pectoral shading front (u≈0 and u≈1 halves) and shoulder-blade shading
+  // back (u=0.5): two soft mounds each, lit above, shadowed below.
+  for (const cx of [0, w, w * 0.5]) {
+    for (const dx of [-34, 34]) {
+      const g = ctx.createRadialGradient(cx + dx, 88, 4, cx + dx, 96, 46);
+      g.addColorStop(0, 'rgba(255,255,255,0.10)');
+      g.addColorStop(0.7, 'rgba(0,0,0,0.03)');
+      g.addColorStop(1, 'rgba(0,0,0,0.10)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(cx + dx, 96, 40, 34, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Stitching lines beside the side stripes and under the collar band.
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  for (const cx of [w * 0.25, w * 0.75]) {
+    for (const dx of [-17, 17]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dx, 34);
+      ctx.lineTo(cx + dx, h - 20);
+      ctx.stroke();
+    }
+  }
+  ctx.setLineDash([]);
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = Math.min(maxAnisotropy, 8);

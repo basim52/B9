@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createJerseyTexture } from './textures';
 
 export interface ArticulatedCharacterRig {
@@ -11,6 +12,9 @@ export interface ArticulatedCharacterRig {
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   cardMesh?: THREE.Mesh; // Referee yellow/red card prop
+  eyelids: THREE.Mesh[]; // upper lids, scaled by the blink cycle
+  blinkPhase: number; // per-character blink offset (seconds)
+  chestMesh?: THREE.Mesh; // jersey chest, scaled by the breathing cycle
   indicatorRing?: THREE.Mesh;
   powerArc?: THREE.Mesh;
   shadowPlane: THREE.Mesh;
@@ -32,11 +36,11 @@ const ACCENT_COLORS = ['#facc15', '#38bdf8', '#f472b6', '#a3e635', '#fb923c', '#
 // Shared geometries: every character reuses the same GPU vertex buffers.
 // ---------------------------------------------------------------------------
 interface SharedCharacterGeos {
-  pelvis: THREE.BoxGeometry;
+  pelvis: THREE.CylinderGeometry;
   waistband: THREE.BoxGeometry;
   pelvisStripe: THREE.BoxGeometry;
   chest: THREE.CylinderGeometry;
-  shoulderCap: THREE.BoxGeometry;
+  shoulderCap: THREE.SphereGeometry;
   shoulderStripe: THREE.BoxGeometry;
   collar: THREE.TorusGeometry;
   vNeck: THREE.BoxGeometry;
@@ -87,6 +91,17 @@ interface SharedCharacterGeos {
   bootToe: THREE.BoxGeometry;
   bootSole: THREE.BoxGeometry;
   bootStripe: THREE.BoxGeometry;
+  iris: THREE.CircleGeometry;
+  cornea: THREE.SphereGeometry;
+  eyelid: THREE.SphereGeometry;
+  hairChunk: THREE.ConeGeometry;
+  trapezius: THREE.CylinderGeometry;
+  bicep: THREE.SphereGeometry;
+  calf: THREE.SphereGeometry;
+  palm: THREE.BoxGeometry;
+  finger: THREE.CylinderGeometry;
+  thumb: THREE.CylinderGeometry;
+  bootStuds: THREE.BufferGeometry;
   shadowPlane: THREE.PlaneGeometry;
   indicatorRing: THREE.RingGeometry;
   powerArc: THREE.RingGeometry;
@@ -99,11 +114,11 @@ function getSharedCharacterGeos(): SharedCharacterGeos {
   const chest = new THREE.CylinderGeometry(0.24, 0.21, 0.56, 16);
   chest.scale(1.08, 1, 0.72);
   sharedGeos = {
-    pelvis: new THREE.BoxGeometry(0.46, 0.24, 0.28),
+    pelvis: (() => { const g = new THREE.CylinderGeometry(0.235, 0.215, 0.26, 18); g.scale(1, 1, 0.62); return g; })(),
     waistband: new THREE.BoxGeometry(0.475, 0.055, 0.295),
     pelvisStripe: new THREE.BoxGeometry(0.02, 0.22, 0.09),
     chest,
-    shoulderCap: new THREE.BoxGeometry(0.56, 0.14, 0.24),
+    shoulderCap: (() => { const g = new THREE.SphereGeometry(0.28, 18, 12); g.scale(1.0, 0.33, 0.5); return g; })(),
     shoulderStripe: new THREE.BoxGeometry(0.57, 0.03, 0.1),
     collar: new THREE.TorusGeometry(0.105, 0.03, 8, 18),
     vNeck: new THREE.BoxGeometry(0.036, 0.14, 0.022),
@@ -141,7 +156,7 @@ function getSharedCharacterGeos(): SharedCharacterGeos {
     noseTip: new THREE.SphereGeometry(0.029, 10, 8),
     nostril: new THREE.SphereGeometry(0.0075, 6, 6),
     mouth: new THREE.TorusGeometry(0.05, 0.011, 6, 14, Math.PI),
-    shoulderJoint: new THREE.SphereGeometry(0.088, 12, 10),
+    shoulderJoint: new THREE.SphereGeometry(0.08, 12, 10),
     upperArm: new THREE.CylinderGeometry(0.074, 0.064, 0.26, 10),
     sleeveCuff: new THREE.CylinderGeometry(0.07, 0.066, 0.075, 10),
     elbow: new THREE.SphereGeometry(0.056, 10, 8),
@@ -163,6 +178,26 @@ function getSharedCharacterGeos(): SharedCharacterGeos {
     bootToe: new THREE.BoxGeometry(0.112, 0.082, 0.085),
     bootSole: new THREE.BoxGeometry(0.118, 0.032, 0.255),
     bootStripe: new THREE.BoxGeometry(0.014, 0.04, 0.17),
+    iris: new THREE.CircleGeometry(0.021, 20),
+    cornea: new THREE.SphereGeometry(0.0345, 14, 10),
+    eyelid: new THREE.SphereGeometry(0.036, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    hairChunk: new THREE.ConeGeometry(0.045, 0.16, 7),
+    trapezius: (() => { const g = new THREE.CylinderGeometry(0.078, 0.2, 0.15, 14); g.scale(1.1, 1, 0.6); return g; })(),
+    bicep: new THREE.SphereGeometry(0.082, 12, 10),
+    calf: new THREE.SphereGeometry(0.075, 12, 10),
+    palm: new THREE.BoxGeometry(0.085, 0.095, 0.032),
+    finger: new THREE.CylinderGeometry(0.0095, 0.0115, 0.075, 6),
+    thumb: new THREE.CylinderGeometry(0.011, 0.013, 0.06, 6),
+    bootStuds: (() => {
+      const parts: THREE.BufferGeometry[] = [];
+      for (const [sx, sz] of [[-0.04, 0.13], [0.04, 0.13], [-0.042, 0.02], [0.042, 0.02], [-0.04, -0.07], [0.04, -0.07]] as const) {
+        const stud = new THREE.ConeGeometry(0.013, 0.03, 6);
+        stud.rotateX(Math.PI);
+        stud.translate(sx, -0.012, sz);
+        parts.push(stud);
+      }
+      return mergeGeometries(parts)!;
+    })(),
     shadowPlane: new THREE.PlaneGeometry(1.15, 1.15),
     indicatorRing: new THREE.RingGeometry(0.62, 0.78, 28),
     powerArc: new THREE.RingGeometry(0.84, 1.02, 24),
@@ -188,18 +223,221 @@ function cachedMat(color: string, roughness: number, metalness = 0.02): THREE.Me
   return mat;
 }
 
+// ---------------------------------------------------------------------------
+// Procedural realism textures (shared canvases, generated once). Grayscale
+// detail maps multiply the per-character colour, so one texture serves every
+// skin tone / kit / hair colour and draw state stays shared.
+// ---------------------------------------------------------------------------
+function makeCanvas(size: number, draw: (ctx: CanvasRenderingContext2D, size: number) => void): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  draw(canvas.getContext('2d')!, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+// Deterministic pseudo-random so textures are identical every load.
+function seededRand(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+// Skin detail: near-white albedo speckle (pores, freckles, faint mottling)
+// plus a matching roughness variation (oilier patches = smoother).
+const skinDetailTex = makeCanvas(256, (ctx, size) => {
+  const rand = seededRand(1234567);
+  ctx.fillStyle = '#fbf6f1';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 260; i++) { // soft tonal mottling
+    const x = rand() * size, y = rand() * size, r = 8 + rand() * 30;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const warm = rand() > 0.5;
+    g.addColorStop(0, warm ? 'rgba(214,164,138,0.08)' : 'rgba(255,246,238,0.08)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  for (let i = 0; i < 5200; i++) { // pores
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(150,105,85,0.13)' : 'rgba(255,252,248,0.14)';
+    ctx.beginPath();
+    ctx.arc(rand() * size, rand() * size, 0.5 + rand() * 0.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < 75; i++) { // freckles / moles, sparse
+    ctx.fillStyle = 'rgba(120,78,55,0.22)';
+    ctx.beginPath();
+    ctx.arc(rand() * size, rand() * size, 0.8 + rand() * 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+});
+skinDetailTex.colorSpace = THREE.SRGBColorSpace;
+skinDetailTex.repeat.set(2, 2);
+const skinRoughTex = makeCanvas(128, (ctx, size) => {
+  const rand = seededRand(7654321);
+  ctx.fillStyle = '#9a9a9a';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 200; i++) {
+    const x = rand() * size, y = rand() * size, r = 6 + rand() * 24;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, rand() > 0.5 ? 'rgba(70,70,70,0.35)' : 'rgba(190,190,190,0.35)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+});
+
+// Hair strands: vertical streaks, darker roots to lighter tips, used as
+// map variation so hair stops reading as a smooth helmet.
+const hairStrandTex = makeCanvas(128, (ctx, size) => {
+  const rand = seededRand(24680);
+  ctx.fillStyle = '#f3eee9';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * size;
+    const light = rand() > 0.45;
+    ctx.strokeStyle = light ? 'rgba(255,250,240,0.42)' : 'rgba(40,30,25,0.30)';
+    ctx.lineWidth = 0.7 + rand() * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x, -4);
+    ctx.quadraticCurveTo(x + (rand() - 0.5) * 10, size * 0.5, x + (rand() - 0.5) * 16, size + 4);
+    ctx.stroke();
+  }
+});
+hairStrandTex.colorSpace = THREE.SRGBColorSpace;
+
+// Sclera with faint veins, warm off-white (never pure white).
+const scleraTex = makeCanvas(128, (ctx, size) => {
+  const rand = seededRand(13579);
+  ctx.fillStyle = '#f6f1ea';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 26; i++) {
+    ctx.strokeStyle = 'rgba(196,120,110,0.30)';
+    ctx.lineWidth = 0.6 + rand();
+    const x = rand() * size, y = rand() * size;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + (rand() - 0.5) * 30, y + (rand() - 0.5) * 18, x + (rand() - 0.5) * 46, y + (rand() - 0.5) * 26);
+    ctx.stroke();
+  }
+});
+scleraTex.colorSpace = THREE.SRGBColorSpace;
+
+const IRIS_COLORS = ['#4a2f1d', '#2e1c10', '#5b4632', '#31435c', '#3d4a2a'];
+function irisTexture(base: string): THREE.CanvasTexture {
+  return makeCanvas(128, (ctx, size) => {
+    const rand = seededRand(base.length * 977 + base.charCodeAt(1) * 131);
+    const c = size / 2;
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, size, size);
+    // Radial fibres from pupil to limbal ring.
+    for (let i = 0; i < 340; i++) {
+      const a = rand() * Math.PI * 2;
+      const r0 = size * 0.16 + rand() * size * 0.05;
+      const r1 = size * 0.42 + rand() * size * 0.07;
+      ctx.strokeStyle = rand() > 0.5 ? 'rgba(255,235,200,0.28)' : 'rgba(10,6,4,0.34)';
+      ctx.lineWidth = 0.7 + rand() * 1.3;
+      ctx.beginPath();
+      ctx.moveTo(c + Math.cos(a) * r0, c + Math.sin(a) * r0);
+      ctx.lineTo(c + Math.cos(a + (rand() - 0.5) * 0.08) * r1, c + Math.sin(a + (rand() - 0.5) * 0.08) * r1);
+      ctx.stroke();
+    }
+    // Dark limbal ring + pupil + catch-light baked under the cornea.
+    ctx.strokeStyle = 'rgba(12,8,6,0.85)';
+    ctx.lineWidth = size * 0.04;
+    ctx.beginPath(); ctx.arc(c, c, size * 0.465, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#07090d';
+    ctx.beginPath(); ctx.arc(c, c, size * 0.205, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.beginPath(); ctx.arc(c - size * 0.09, c - size * 0.11, size * 0.045, 0, Math.PI * 2); ctx.fill();
+  });
+}
+
+// Shared physical materials, cached per colour/finish like cachedMat.
+const physicalCache = new Map<string, THREE.MeshStandardMaterial>();
+function physicalMat(key: string, build: () => THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+  let mat = physicalCache.get(key);
+  if (!mat) {
+    mat = build();
+    mat.userData.shared = true;
+    physicalCache.set(key, mat);
+  }
+  return mat;
+}
+
+function skinMatFor(color: string): THREE.MeshStandardMaterial {
+  return physicalMat(`skin|${color}`, () => new THREE.MeshStandardMaterial({
+    color,
+    map: skinDetailTex,
+    roughnessMap: skinRoughTex,
+    roughness: 0.62,
+    metalness: 0,
+    envMapIntensity: 0.55,
+  }));
+}
+
+function hairMatFor(color: string): THREE.MeshStandardMaterial {
+  return physicalMat(`hair|${color}`, () => new THREE.MeshStandardMaterial({
+    color,
+    map: hairStrandTex,
+    roughness: 0.55,
+    metalness: 0,
+    envMapIntensity: 0.75,
+  }));
+}
+
+function clothMatFor(color: string, roughness = 0.86): THREE.MeshStandardMaterial {
+  return physicalMat(`cloth|${color}|${roughness}`, () => new THREE.MeshStandardMaterial({
+    color,
+    roughness,
+    metalness: 0,
+    envMapIntensity: 0.32,
+  }));
+}
+
+function bootMatFor(color: string): THREE.MeshStandardMaterial {
+  return physicalMat(`boot|${color}`, () => new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.3,
+    metalness: 0.08,
+    envMapIntensity: 1.0,
+  }));
+}
+
 const eyeWhiteMat = (() => {
-  const m = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.25, metalness: 0 });
+  const m = new THREE.MeshPhysicalMaterial({
+    map: scleraTex, roughness: 0.32, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.25,
+    envMapIntensity: 0.8,
+  });
   m.userData.shared = true;
   return m;
 })();
-const pupilMat = (() => {
-  const m = new THREE.MeshStandardMaterial({ color: '#0b0f17', roughness: 0.2, metalness: 0.1 });
+const corneaMat = (() => {
+  const m = new THREE.MeshPhysicalMaterial({
+    color: '#ffffff', transparent: true, opacity: 0.16, roughness: 0.05, metalness: 0,
+    clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 1.6, depthWrite: false,
+  });
   m.userData.shared = true;
   return m;
 })();
+const irisMats = IRIS_COLORS.map((c) => {
+  const tex = irisTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const m = new THREE.MeshPhysicalMaterial({
+    map: tex, roughness: 0.22, metalness: 0, clearcoat: 0.8, clearcoatRoughness: 0.15,
+    envMapIntensity: 0.9,
+  });
+  m.userData.shared = true;
+  return m;
+});
 const mouthMat = (() => {
-  const m = new THREE.MeshStandardMaterial({ color: '#7c3f35', roughness: 0.6, metalness: 0 });
+  const m = new THREE.MeshStandardMaterial({ color: '#6b3428', roughness: 0.5, metalness: 0 });
   m.userData.shared = true;
   return m;
 })();
@@ -257,18 +495,25 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   // 0 clean, 1 full beard, 2 goatee, 3 moustache (referee stays clean-shaven).
   const beardStyle = opts.isReferee ? 0 : (seed * 5 + 2) % 4;
 
-  const skinMat = cachedMat(skinColor, 0.72);
+  const skinMat = skinMatFor(skinColor);
   // Slightly darker skin for inner ears / nose shading, cached by derived hex.
-  const skinShadowMat = cachedMat(
+  const skinShadowMat = skinMatFor(
     `#${new THREE.Color(skinColor).offsetHSL(0, 0.02, -0.09).getHexString()}`,
-    0.78,
   );
-  const hairMat = cachedMat(hairColor, 0.88, 0.04);
-  const sleeveMat = cachedMat(opts.jerseyColor, 0.82);
-  const secondaryMat = cachedMat(opts.secondaryColor, 0.8);
-  const shortsMat = cachedMat(opts.shortsColor, 0.85);
-  const socksMat = cachedMat(opts.socksColor, 0.88, 0);
+  const hairMat = hairMatFor(hairColor);
+  const sleeveMat = clothMatFor(opts.jerseyColor, 0.84);
+  const secondaryMat = clothMatFor(opts.secondaryColor, 0.82);
+  const shortsMat = clothMatFor(opts.shortsColor, 0.87);
+  const socksMat = clothMatFor(opts.socksColor, 0.9);
   const accentMat = cachedMat(accentColor, 0.45, 0.08);
+  const irisMat = irisMats[(seed * 7 + 2) % irisMats.length];
+
+  // Squad variety: no two players share the exact build. Height and shoulder
+  // width vary a few percent by seed; bodyTilt scale keeps boots on the turf
+  // and leaves the selection ring / contact shadow untouched.
+  const heightScale = 0.965 + ((seed * 13) % 9) * 0.009; // 0.965 .. 1.037
+  const buildScale = 0.94 + ((seed * 7) % 7) * 0.02; // 0.94 .. 1.06
+  bodyTilt.scale.set(buildScale, heightScale, buildScale);
 
   // Two-tone boots: base alternates dark / white / club colour by seed, with
   // a bright accent toe cap, side stripe and sole so they pop on the turf.
@@ -279,8 +524,8 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
       : seed % 3 === 1
         ? '#f8fafc'
         : opts.jerseyColor;
-  const bootMat = cachedMat(bootBaseColor, 0.28, 0.25);
-  const bootAccentMat = opts.isReferee ? cachedMat('#1f2937', 0.35, 0.2) : accentMat;
+  const bootMat = bootMatFor(bootBaseColor);
+  const bootAccentMat = opts.isReferee ? bootMatFor('#1f2937') : accentMat;
 
   // Goalkeeper gloves are deliberately oversized and bright, never skin-toned.
   const gloveMat = cachedMat(accentColor, 0.5, 0.05);
@@ -294,8 +539,9 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
   );
   const jerseyMat = new THREE.MeshStandardMaterial({
     map: jerseyTex,
-    roughness: 0.82,
-    metalness: 0.02,
+    roughness: 0.84,
+    metalness: 0,
+    envMapIntensity: 0.32,
   });
 
   const add = (
@@ -327,8 +573,11 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
 
   // No Y rotation: cylinder u=0.5 faces -Z, so the texture's big number sits
   // on the back and its small number / crest sit on the front (+Z).
-  add(torso, geos.chest, jerseyMat, 0, 0.28, 0, true);
+  const chestMesh = add(torso, geos.chest, jerseyMat, 0, 0.28, 0, true);
   add(torso, geos.shoulderCap, sleeveMat, 0, 0.49, 0, true);
+  // Trapezius slope from neck to shoulders so the head sits on a body,
+  // not on a tube (skin visible inside the collar).
+  add(torso, geos.trapezius, skinMat, 0, 0.55, 0);
   add(torso, geos.shoulderStripe, secondaryMat, 0, 0.545, 0);
 
   // Ribbed collar ring + V-neck insert in the secondary colour.
@@ -361,19 +610,30 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     inner.scale.set(0.4, 1, 0.65);
   }
 
-  // Eyes: white, dark pupil and a catch-light, angled to hug the cranium.
+  // Layered eyes: veined sclera, recessed iris disc (radial fibres, limbal
+  // ring, pupil, catch-light in its texture), clearcoat cornea bulge proud
+  // of the sclera, and a skin upper lid the blink cycle scales down.
+  const eyelids: THREE.Mesh[] = [];
   for (const side of [-1, 1] as const) {
-    const white = add(head, geos.eyeWhite, eyeWhiteMat, side * 0.064, 0.235, 0.158);
-    white.scale.set(0.92, 1.12, 0.55);
+    const white = add(head, geos.eyeWhite, eyeWhiteMat, side * 0.064, 0.235, 0.156);
+    white.scale.set(0.95, 1.0, 0.55);
     white.rotation.y = side * 0.32;
-    const pupil = add(head, geos.pupil, pupilMat, side * 0.066, 0.238, 0.176);
-    pupil.scale.set(1, 1.15, 0.55);
-    pupil.rotation.y = side * 0.32;
-    add(head, geos.eyeHighlight, eyeWhiteMat, side * 0.058, 0.25, 0.186);
+    const iris = add(head, geos.iris, irisMat, side * 0.066, 0.237, 0.1745);
+    iris.rotation.y = side * 0.32;
+    const cornea = add(head, geos.cornea, corneaMat, side * 0.064, 0.235, 0.156);
+    cornea.scale.set(0.95, 1.0, 0.62);
+    cornea.rotation.y = side * 0.32;
+    const lid = add(head, geos.eyelid, skinMat, side * 0.064, 0.239, 0.157);
+    lid.scale.set(0.98, 0.34, 0.6);
+    lid.rotation.y = side * 0.32;
+    lid.rotation.x = -0.38;
+    eyelids.push(lid);
     // Brows angled down toward the nose: focused, match-ready expression.
-    const brow = add(head, geos.brow, hairMat, side * 0.066, 0.282, 0.158);
+    // Slight per-seed asymmetry so faces are not mirror-perfect CG.
+    const brow = add(head, geos.brow, hairMat, side * 0.066, 0.282 + (side > 0 ? (seed % 3) * 0.0022 : 0), 0.158);
     brow.rotation.y = side * 0.3;
     brow.rotation.z = side * 0.14;
+    brow.scale.set(1, 1.05, 1);
   }
 
   // Nose: bridge cone, rounded tip and nostrils.
@@ -438,9 +698,23 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
       fin.rotation.x = (t - 0.5) * 0.55;
     }
   } else {
-    // Short / long tied / swept fringe share the sculpted cap.
+    // Short / long tied / swept fringe share the sculpted cap, broken up by
+    // swept strand chunks so it never reads as a smooth helmet.
     const cap = add(head, geos.hairCap, hairMat, 0, 0.23, -0.015);
     cap.rotation.x = -0.18;
+    const chunkAngles = [-0.85, -0.45, -0.1, 0.3, 0.7, 1.05];
+    chunkAngles.forEach((a, i) => {
+      const chunk = add(
+        head,
+        geos.hairChunk,
+        hairMat,
+        Math.sin(a) * 0.12,
+        0.385 - Math.abs(a) * 0.05,
+        Math.cos(a) * 0.07 - 0.05,
+      );
+      chunk.scale.set(1.0, 0.78 + ((seed + i) % 3) * 0.13, 1.12);
+      chunk.rotation.set(2.0 + Math.abs(a) * 0.2, a * 0.5, -a * 0.5);
+    });
     for (const side of [-1, 1] as const) {
       add(head, geos.sideburn, hairMat, side * 0.162, 0.27, 0.045);
     }
@@ -473,6 +747,9 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     const shoulder = add(arm, geos.shoulderJoint, sleeveMat, 0, -0.01, 0, true);
     shoulder.scale.set(1, 0.88, 1);
     add(arm, geos.upperArm, sleeveMat, 0, -0.14, 0, true);
+    // Bicep mass under the sleeve.
+    const bicep = add(arm, geos.bicep, sleeveMat, 0, -0.12, 0.012);
+    bicep.scale.set(0.78, 1.2, 0.78);
     // Sleeve cuff band in the secondary colour at the sleeve edge.
     add(arm, geos.sleeveCuff, secondaryMat, 0, -0.255, 0);
     add(arm, geos.elbow, opts.isGoalkeeper ? sleeveMat : skinMat, 0, -0.29, 0.005);
@@ -495,8 +772,27 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
       const thumb = add(arm, geos.handOutfield, gloveMat, -side * 0.062, -0.6, 0.04);
       thumb.scale.set(0.75, 1.1, 0.75);
     } else {
-      const hand = add(arm, geos.handOutfield, skinMat, 0, -0.585, 0.025);
-      hand.scale.set(0.9, 1.18, 0.95);
+      // Fingered hand: palm, four tapered fingers with a natural curl and
+      // varied lengths, opposed thumb. A ball hand is the robot tell.
+      const palm = add(arm, geos.palm, skinMat, 0, -0.575, 0.025);
+      palm.scale.set(1, 1, 1);
+      const fingerLengths = [0.82, 1, 0.94, 0.72];
+      for (let f = 0; f < 4; f++) {
+        const finger = add(
+          arm,
+          geos.finger,
+          skinMat,
+          (f - 1.5) * 0.021,
+          -0.648,
+          0.028,
+        );
+        finger.scale.y = fingerLengths[f];
+        finger.rotation.x = 0.32; // relaxed curl toward the palm
+        finger.rotation.z = (f - 1.5) * 0.045; // slight fan
+      }
+      const thumb = add(arm, geos.thumb, skinMat, -side * 0.048, -0.585, 0.038);
+      thumb.rotation.z = side * 0.7;
+      thumb.rotation.x = 0.25;
     }
     return arm;
   };
@@ -529,6 +825,9 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     add(leg, geos.shortsHem, secondaryMat, 0, -0.315, 0);
     add(leg, geos.knee, skinMat, 0, -0.4, 0);
     add(leg, geos.sock, socksMat, 0, -0.63, 0, true);
+    // Calf muscle bulge at the back of the sock.
+    const calf = add(leg, geos.calf, socksMat, 0, -0.56, -0.028);
+    calf.scale.set(0.85, 1.45, 0.85);
     // Double sock stripe at the top of the sock.
     add(leg, geos.sockStripe, secondaryMat, 0, -0.485, 0);
     add(leg, geos.sockStripeThin, cachedMat('#f8fafc', 0.85, 0), 0, -0.535, 0);
@@ -540,6 +839,8 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     const stripe = add(leg, geos.bootStripe, bootAccentMat, side * 0.058, -0.845, 0.04);
     stripe.rotation.x = 0.18;
     add(leg, geos.bootSole, bootAccentMat, 0, -0.884, 0.05);
+    // Moulded studs under the sole (one merged mesh per boot).
+    add(leg, geos.bootStuds, bootAccentMat, 0, -0.9, 0.05);
 
     return leg;
   };
@@ -607,6 +908,9 @@ export function buildCharacterRig(opts: CharacterBuildOptions): ArticulatedChara
     leftLeg,
     rightLeg,
     cardMesh,
+    eyelids,
+    blinkPhase: ((seed * 37) % 40) / 10,
+    chestMesh,
     indicatorRing,
     powerArc,
     shadowPlane,
@@ -691,6 +995,17 @@ export function animateCharacterRig(
   rig.leftLeg.rotation.z = 0;
   rig.rightLeg.rotation.z = 0;
   if (rig.cardMesh && !showCardColor) rig.cardMesh.visible = false;
+
+  // Face/body life, cheap and allocation-free: a 160ms blink every ~3.4s
+  // (offset per character so the squad never blinks in unison) and a slow
+  // breathing swell of the chest. Runs in every pose branch.
+  const blinkCycle = (elapsed + rig.blinkPhase) % 3.4;
+  const blinkT = blinkCycle < 0.16 ? Math.sin((blinkCycle / 0.16) * Math.PI) : 0;
+  for (const lid of rig.eyelids) lid.scale.y = 0.34 + blinkT * 0.78;
+  if (rig.chestMesh) {
+    const breath = 1 + Math.sin(elapsed * 1.7 + rig.blinkPhase) * 0.012;
+    rig.chestMesh.scale.set(breath, 1, breath);
+  }
 
   if (diveTimer > 0 && diveDir !== 0) {
     // Goalkeeper full-stretch dive animation
@@ -815,6 +1130,16 @@ export function animateCharacterRig(
   rig.rightArm.rotation.z = -0.08;
   rig.leftArm.rotation.x = -swing * 0.82;
   rig.rightArm.rotation.x = swing * 0.82;
+
+  // Idle life: micro head sway and gaze drift when standing, fading out
+  // as speed rises so running heads stay stabilised.
+  const idleAmt = Math.max(0, 1 - speed * 0.35);
+  rig.head.rotation.y = Math.sin(elapsed * 0.55 + rig.blinkPhase * 2.1) * 0.16 * idleAmt;
+  rig.head.rotation.x = Math.sin(elapsed * 0.8 + rig.blinkPhase) * 0.045 * idleAmt;
+  rig.head.rotation.z = Math.sin(elapsed * 0.42 + rig.blinkPhase * 1.3) * 0.03 * idleAmt;
+  // Arms hang with a slight natural bend and sway, never locked straight.
+  rig.leftArm.rotation.x += Math.sin(elapsed * 1.7 + rig.blinkPhase) * 0.03 * idleAmt;
+  rig.rightArm.rotation.x -= Math.sin(elapsed * 1.7 + rig.blinkPhase) * 0.03 * idleAmt;
 
   // Forward athletic lean + vertical running bounce
   rig.bodyTilt.rotation.x = Math.min(0.22, speed * 0.014);

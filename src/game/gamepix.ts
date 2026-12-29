@@ -52,6 +52,20 @@ let muteHandler: ((muted: boolean) => void) | null = null;
 export function gpSetMuteHandler(fn: (muted: boolean) => void): void {
   muteHandler = fn;
   declareSoundHandlers();
+  // The GamePix package declares soundOn/soundOff stubs inline right after
+  // the SDK script loads (before React mounts), queueing any mute call in
+  // window.__gpMuted. Adopt that queued state now so an early platform
+  // mute is never lost, and route later stub calls to this handler.
+  try {
+    const w = window as unknown as {
+      __gpMuted?: boolean;
+      __gpMuteCb?: ((muted: boolean) => void) | null;
+    };
+    w.__gpMuteCb = fn;
+    if (typeof w.__gpMuted === 'boolean') fn(w.__gpMuted);
+  } catch {
+    /* non-browser or locked-down window: direct declaration above stands */
+  }
 }
 
 function declareSoundHandlers(): void {

@@ -519,9 +519,9 @@ export class FootballEngine {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
 
     renderer.shadowMap.enabled = !this.isSoftwareGl && !this.safeModeGpu;
-    renderer.shadowMap.type = this.isMobileGpu
-      ? THREE.PCFShadowMap
-      : THREE.PCFSoftShadowMap;
+    // three r188 removed PCFSoftShadowMap (it warns and falls back to PCF);
+    // declare PCF directly so the console stays clean on desktop too.
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.setSize(
       this.container.clientWidth || window.innerWidth,
       this.container.clientHeight || window.innerHeight,
