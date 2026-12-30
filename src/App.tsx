@@ -810,19 +810,12 @@ function ChampionsPitchApp() {
           onlineRole === 'guest' ? sendGuestAction('pause') : engineRef.current?.togglePause()
         }
         onReturnToMenu={handleReturnToMenu}
+        onOpenOnline={() => setOnlineOpen(true)}
+        onlineConnected={onlineStatus === 'connected'}
       />
 
-      {/* Online vs friend: entry (menu), live pill (match), room panel */}
-      {hud.phase === 'menu' && !onlineOpen && (
-        <button
-          type="button"
-          onClick={() => setOnlineOpen(true)}
-          className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-full border border-sky-300/50 bg-sky-600/95 px-5 py-2.5 text-sm font-extrabold text-white shadow-2xl hover:bg-sky-500"
-        >
-          🌐 {lang === 'ar' ? 'أونلاين ضد صديق' : 'Online vs Friend'}
-          {onlineStatus === 'connected' ? ' • ✓' : ''}
-        </button>
-      )}
+      {/* Online vs friend: entry lives inside the menu/landing (never a
+          floating overlay over menu rows), live pill (match), room panel */}
 
       {onlineRole && onlineStatus === 'connected' && hud.phase !== 'menu' && (
         <div className="fixed left-1/2 top-[4.5rem] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-sky-300/40 bg-[#0e1729]/90 px-3 py-1 text-[11px] font-bold text-sky-100 shadow-xl">

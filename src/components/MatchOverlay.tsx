@@ -123,6 +123,8 @@ interface MatchOverlayProps {
   onStartSecondHalf: () => void;
   onResumePause: () => void;
   onReturnToMenu: () => void;
+  onOpenOnline?: () => void;
+  onlineConnected?: boolean;
 }
 
 const KIT_COLORS = [
@@ -166,6 +168,8 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
   onStartSecondHalf,
   onResumePause,
   onReturnToMenu,
+  onOpenOnline,
+  onlineConnected,
 }) => {
   const t = UI_TEXT[lang];
   const [activeTab, setActiveTab] = useState<
@@ -389,6 +393,8 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
       <LandingPage
         lang={lang}
         onToggleLanguage={onToggleLanguage}
+        onOpenOnline={onOpenOnline}
+        onlineConnected={onlineConnected}
         onPlayNow={() => {
           setShowLanding(false);
           if (!profile.landingSeen) {
@@ -774,6 +780,16 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
               <Coins className="h-3.5 w-3.5" />
               <span className="font-scoreboard">{profile.coins}</span>
             </div>
+            {onOpenOnline && (
+              <button
+                type="button"
+                onClick={onOpenOnline}
+                className="flex shrink-0 items-center gap-1.5 rounded-md border border-sky-300/50 bg-sky-600/95 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-sky-500 whitespace-nowrap"
+              >
+                🌐 {lang === 'ar' ? 'أونلاين ضد صديق' : 'Online vs Friend'}
+                {onlineConnected ? ' • ✓' : ''}
+              </button>
+            )}
             {isGamePix() && (
               <button
                 type="button"
@@ -831,7 +847,7 @@ export const MatchOverlay: React.FC<MatchOverlayProps> = ({
         </header>
 
         {/* Scrollable Panel Body */}
-        <div className="flex-1 overflow-y-auto menu-scroll p-4 pb-20 sm:p-6 sm:pb-20">
+        <div className="flex-1 overflow-y-auto menu-scroll p-4 pb-6 sm:p-6">
           {/* TAB 1: QUICK MATCH */}
           {activeTab === 'match' && (
             <div className="space-y-5">

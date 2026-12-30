@@ -8,6 +8,8 @@ interface LandingPageProps {
   lang: Language;
   onPlayNow: () => void;
   onToggleLanguage: () => void;
+  onOpenOnline?: () => void;
+  onlineConnected?: boolean;
 }
 
 /**
@@ -15,7 +17,7 @@ interface LandingPageProps {
  * button afterwards). The live 3D stadium orbits behind it; returning
  * players skip it entirely via profile.landingSeen.
  */
-export const LandingPage: React.FC<LandingPageProps> = ({ lang, onPlayNow, onToggleLanguage }) => {
+export const LandingPage: React.FC<LandingPageProps> = ({ lang, onPlayNow, onToggleLanguage, onOpenOnline, onlineConnected }) => {
   const t = UI_TEXT[lang];
   const features = [
     { icon: Video, title: t.landingFeat3d, sub: t.landingFeat3dSub, color: 'text-emerald-400' },
@@ -64,6 +66,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({ lang, onPlayNow, onTog
             <Play className="h-6 w-6" />
             <span>{t.landingPlayNow}</span>
           </button>
+          {onOpenOnline && (
+            <button
+              type="button"
+              onClick={onOpenOnline}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-sky-300/50 bg-sky-600/95 px-8 py-3 text-base font-extrabold text-white shadow-lg transition-colors hover:bg-sky-500 sm:w-auto sm:min-w-72"
+            >
+              🌐 {lang === 'ar' ? 'أونلاين ضد صديق' : 'Online vs Friend'}
+              {onlineConnected ? ' • ✓' : ''}
+            </button>
+          )}
           <p className="landing-controls mt-4 text-[11px] font-semibold text-slate-400">{t.landingControls}</p>
         </div>
       </div>

@@ -5464,7 +5464,7 @@ export class FootballEngine {
         }
       }
 
-      this.hudEmitAccum += dt;
+      this.hudEmitAccum += frameDt;
       if (this.hudEmitAccum >= 0.08) {
         this.hudEmitAccum = 0;
         this.emitHud();
